@@ -41,6 +41,9 @@ uv run python -m eval.harness.writing_runner        # 编写链：三份样本�
 uv run python -m eval.harness.writing_runner --out y.json
 ```
 
+以上均为离线命令；真实 LLM 冒烟（`--real` / `EVAL_REAL_CALLER`，付费、非门禁、
+不进 CI）见第 9 节。
+
 pytest 的 `testpaths=["tests"]` 不收集本目录；CI 在离线测试之外单独执行本 runner。
 
 ## 4. 样本设计意图
@@ -244,3 +247,57 @@ micro 先汇总计数再算比率（按字段量加权）；macro 对各样本�
 3. harness 对数据集只读，仓库不存在写期望文件的代码路径（冻结脚本只在系统临时目录运行）；
 4. 信封 `{"schema_version": 1, "kind": "writing_eval", ...}` 与抽取信封独立，同一结果
    两次序列化字节一致，全匹配退出码 0，任一臂失配退出码 1。
+
+
+## 9. 真实 caller 模式（T-054，手动评测，不进 CI）
+
+前述各节都是**离线冻结基线**：脚本夹具、零网络、精确匹配门禁。真实 LLM 输出非确定，
+不能做逐字段门禁，因此另设显式开关的真实 caller 模式，与离线模式共用同一 runner、
+同一套指标函数，只替换模型调用层。
+
+### 9.1 启用方式与开关
+
+```powershell
+# CLI 旗标（优先）
+uv run python -m eval.harness.runner --real
+uv run python -m eval.harness.writing_runner --real --out tmp_output/writing-real.json
+
+# 或环境变量：真值 1/true/yes/on（大小写不敏感），假值 0/false/no/off/空串
+$env:EVAL_REAL_CALLER = "1"
+uv run python -m eval.harness.runner
+```
+
+- 默认（无旗标、无环境变量）始终离线；CI 工作流不设置任何真实模式开关，并有测试
+  守护 `.github/workflows/ci.yml` 不得出现 `--real` / `EVAL_REAL_CALLER`；
+- 环境变量取值非法时启动即报错，避免拼写错误导致意外触网；
+- 密钥只从本地 `.env` / 环境变量经 `src.config.settings` 读取，真实模式不读取
+  `llm_fixtures.json` / `writing/fixtures.json` 的脚本输出。
+
+### 9.2 语义与退出码
+
+- **非门禁冒烟**：判定标准仅为链路无异常、产物可序列化、`doc_id` 与样本一致、指标
+  可计算；与冻结期望的差异作为**信息性 diff**（截断前 20 条）写入报告，不决定退出码，
+  也不会回写任何 golden 文件；
+- 退出码：`0` 冒烟全通过；`1` 运行期失败（401/429/超时/非法 JSON 等，异常类型与
+  消息按样本落报告，不回退夹具、不跳过样本）；`2` 配置错误（缺 `DEEPSEEK_API_KEY`
+  或模式参数非法）；
+- 真实调用为**付费 HTTPS 请求**，只触达 DeepSeek 文本模型，不触达 Embedding、Chroma、
+  MinerU，不写 `upload/`、`chroma_db/`、`logs/`。
+
+### 9.3 编写链的检索边界
+
+真实模式只替换 LLM caller；检索仍使用样本内 `retrieval.json` 离线夹具。真实 planner
+生成的章节标题不固定，未命中夹具键时按检索降级处理（返回空列表、报告记录
+`retrieval_misses` 与 `retrieval_degraded=true`），不抛 `KeyError`。真实
+Embedding/Chroma 入库检索不在本模式范围内。
+
+### 9.4 产物位置
+
+全部产物落在 `tmp_output/eval-real/<prefix>-<UTC时间戳>[-n]/`（`tmp_output/` 已
+gitignore，同秒运行自动加 `-2/-3` 后缀）：
+
+- 抽取：`extraction_real_report.json` + 每样本 `<name>/extraction.actual.json`；
+- 编写：`writing_real_report.json` + 每样本每臂 `<name>/<arm>.metrics.json`（含真实
+  token 用量、A/B 差值、检索降级记录）；
+- `--out` 额外写一份报告副本到指定路径。报告信封 `kind` 分别为
+  `extraction_real_eval` / `writing_real_eval`，`mode=real`，与离线信封版本独立。
