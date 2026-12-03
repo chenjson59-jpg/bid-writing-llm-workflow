@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -215,7 +215,7 @@ def assemble(
     content_path = artifacts_dir / "content.md"
     content_path.write_text(markdown, encoding="utf-8")
 
-    parsed_at = datetime.now().isoformat(timespec="seconds")
+    parsed_at = datetime.now(UTC).isoformat(timespec="seconds")
     doc = ParsedDocument(
         doc_id=doc_id,
         doc_type=doc_type,

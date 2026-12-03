@@ -85,7 +85,7 @@ def _poll(client, job_id: str) -> dict:
 
 def test_parse_extract_bid_and_download(client, monkeypatch):
     from src import tasks
-    from src.bid_writer import agents
+    from src.bid_writer import workflow
     from src.vectorstore import retrieval
 
     real_extract = tasks.run_extraction
@@ -94,7 +94,7 @@ def test_parse_extract_bid_and_download(client, monkeypatch):
         "run_extraction",
         lambda doc, force=False: real_extract(doc, caller=_ExtractCaller(), force=force),
     )
-    monkeypatch.setattr(agents, "default_caller", lambda: _BidCaller())
+    monkeypatch.setattr(workflow, "default_caller", lambda: _BidCaller())
 
     class _EmptyRetriever:
         """写作前的检索直接返回空列表，避免触碰 Chroma。"""

@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from src.bid_writer.agents import default_caller, section_agent
 from src.bid_writer.assembly import assemble_markdown, build_report
 from src.bid_writer.docx_export import markdown_to_docx
 from src.bid_writer.facts import build_fact_ledger
@@ -25,8 +24,9 @@ from src.bid_writer.schema import (
     WriteOptions,
 )
 from src.bid_writer.usage import default_meter
+from src.bid_writer.workflow import default_caller, run_section_workflow
 from src.errors import BidWriteError
-from src.pipeline import BIDS_DIR, load_extraction
+from src.pipeline import BIDS_DIR, load_extraction, next_bid_output_dir
 
 _HEADING_RE = re.compile(r"^## (.+)$", re.MULTILINE)
 _TOC_TITLE = "目录"
@@ -164,7 +164,7 @@ def run_supplement(bid_id: str, *, caller=None, options: dict | None = None):
             requirements=str(factor.get("source_quote") or f"补充说明{name}"),
             retrieval_query=f"{name} {factor.get('category') or ''}".strip(),
         )
-        draft = section_agent(
+        draft = run_section_workflow(
             plan,
             tender,
             profile,
@@ -178,6 +178,7 @@ def run_supplement(bid_id: str, *, caller=None, options: dict | None = None):
 
     all_drafts = drafts + new_drafts
     now = datetime.now()
+    now_utc = datetime.now(UTC)
     markdown = assemble_markdown(
         tender.project_name, profile.company_name, all_drafts, now.strftime("%Y年%m月%d日")
     )
@@ -188,7 +189,7 @@ def run_supplement(bid_id: str, *, caller=None, options: dict | None = None):
         all_drafts,
         tender,
         profile,
-        now,
+        now_utc,
         retrieval_degraded=retriever is None or retriever.degraded,
         ledger=ledger,
     )
@@ -197,7 +198,7 @@ def run_supplement(bid_id: str, *, caller=None, options: dict | None = None):
         f"本产物在原产物 {bid_id} 基础上补写：{'、'.join(d.plan.title for d in new_drafts)}"
     )
 
-    output_dir = BIDS_DIR / f"{tender.doc_id}-{now.strftime('%Y%m%d-%H%M%S')}"
+    output_dir = next_bid_output_dir(BIDS_DIR, tender.doc_id, now)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     markdown_path = output_dir / "bid.md"

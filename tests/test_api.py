@@ -1082,3 +1082,27 @@ def test_metrics_counts_successful_parse(client, monkeypatch):
     assert data["by_status"] == {"succeeded": 1}
     assert data["by_kind"] == {"parse": 1}
     assert data["avg_duration_ms"]["parse"] >= 0
+
+# ---- T-051：带序号后缀 bid_id 兼容与 /tasks 分页上限 ----
+
+
+def test_bid_id_with_suffix_passes_route_validation(client, local_backend):
+    suffix_id = "0123456789abcdef-20261022-120000-2"
+    # 正则放行为前置：产物不存在时应 404，而不是 422
+    assert client.get(f"/api/bids/{suffix_id}").status_code == 404
+    assert client.get(f"/api/bids/{suffix_id}/sections").status_code == 404
+    assert client.get(f"/api/bids/{suffix_id}/files/report.json").status_code == 404
+
+
+def test_tasks_pagination_bounds(client):
+    assert client.get("/api/tasks?limit=201").status_code == 422
+    assert client.get("/api/tasks?limit=0").status_code == 422
+    assert client.get("/api/tasks?offset=-1").status_code == 422
+    assert client.get("/api/tasks?limit=200").status_code == 200
+    assert client.get("/api/tasks?limit=1&offset=0").status_code == 200
+
+
+def test_legacy_bid_id_without_suffix_still_valid(client, local_backend):
+    legacy_id = "0123456789abcdef-20261022-120000"
+    # 旧格式 ID 依然通过正则：缺产物时 404 而非 422
+    assert client.get(f"/api/bids/{legacy_id}").status_code == 404

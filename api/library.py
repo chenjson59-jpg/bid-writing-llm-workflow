@@ -29,7 +29,7 @@ from src.pipeline import BIDS_DIR, PARSED_DIR
 router = APIRouter(prefix="/api")
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{16}$")
-_BID_ID_RE = re.compile(r"^[0-9a-f]{16}-\d{8}-\d{6}$")
+_BID_ID_RE = re.compile(r"^[0-9a-f]{16}-\d{8}-\d{6}(-\d+)?$")
 _MAX_DOCUMENTS = 200
 _MAX_BIDS = 100
 _ALLOWED_BID_FILES = {"bid.md", "bid.docx", "report.json", "outline.json", "facts.json"}

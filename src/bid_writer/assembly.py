@@ -26,7 +26,7 @@ def _char_count(text: str) -> int:
 
 
 def _strip_leading_heading(text: str, title: str) -> str:
-    """章节草稿可能自带开头的 `## 标题`（section_agent 产出和人工编辑都会带），
+    """章节草稿可能自带开头的 `## 标题`（run_section_workflow 产出和人工编辑都会带），
     合并时外层已追加 `## {title}` 前缀，这里只去掉草稿开头**与本章节标题一致**的那个 heading，
     避免误伤正文中 `### 一、编制说明...` 之类的小节标题。"""
     stripped = text.lstrip()

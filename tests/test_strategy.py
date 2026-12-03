@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 
-from src.bid_writer.agents import plan_sections
 from src.bid_writer.schema import (
     STRATEGY_GENERATE,
     STRATEGY_LLM_FILL,
@@ -14,6 +13,7 @@ from src.bid_writer.schema import (
     normalize_strategy,
 )
 from src.bid_writer.sections import INDEX_NAME, load_drafts, section_infos, sections_dir
+from src.bid_writer.workflow import plan_sections
 from src.extraction.schema import TenderDocument
 
 

@@ -13,7 +13,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
-Write-Host "== 招标文件多智能体系统：演示启动（backend=$Backend）==" -ForegroundColor Cyan
+Write-Host "== 标书智能编写系统：演示启动（backend=$Backend）==" -ForegroundColor Cyan
 
 function Test-Port {
     param([int]$Port)

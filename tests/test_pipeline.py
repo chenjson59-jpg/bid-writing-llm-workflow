@@ -211,3 +211,31 @@ def test_run_parse_cloud_mode_raises_parse_error(workspace, monkeypatch):
 
     with pytest.raises(pipeline.ParseError, match="云端解析失败"):
         pipeline.run_parse(pdf, parser="cloud", api_key="test-key")
+
+# ---- T-051：同秒产物目录防碰撞 ----
+
+
+def test_next_bid_output_dir_no_conflict(tmp_path):
+    from datetime import datetime
+
+    from src.pipeline import next_bid_output_dir
+
+    now = datetime(2026, 11, 21, 22, 0, 0)
+    path = next_bid_output_dir(tmp_path, "0123456789abcdef", now)
+    assert path == tmp_path / "0123456789abcdef-20261121-220000"
+    assert not path.exists()  # 只计算路径，不创建目录
+
+
+def test_next_bid_output_dir_appends_suffix_on_collision(tmp_path):
+    from datetime import datetime
+
+    from src.pipeline import next_bid_output_dir
+
+    now = datetime(2026, 11, 21, 22, 0, 0)
+    base = tmp_path / "0123456789abcdef-20261121-220000"
+    base.mkdir(parents=True)
+    second = next_bid_output_dir(tmp_path, "0123456789abcdef", now)
+    assert second == tmp_path / "0123456789abcdef-20261121-220000-2"
+    second.mkdir(parents=True)
+    third = next_bid_output_dir(tmp_path, "0123456789abcdef", now)
+    assert third == tmp_path / "0123456789abcdef-20261121-220000-3"

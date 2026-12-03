@@ -142,6 +142,8 @@ def test_assemble_writes_artifacts(tmp_path):
     assert manifest["doc_type"] == "tender_file"
     assert manifest["markdown"] == ""  # 全文以 content.md 为准
     assert len(manifest["sections"]) == 2
+    # T-051：机器可读时间戳统一 UTC（带时区后缀）
+    assert manifest["parsed_at"].endswith("+00:00")
 
 
 def test_assemble_adds_no_toc_warning(tmp_path):

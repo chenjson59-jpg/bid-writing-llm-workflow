@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "main": "electron/main.cjs",
-  "description": "标书编写多Agent系统桌面端",
+  "description": "标书智能编写系统桌面端",
   "author": "bidding-team",
   "scripts": {
     "dev": "vite",
@@ -36,7 +36,7 @@
     "vitest": "^5.1.0"
   },
   "build": {
-    "appId": "com.bidding.agent.desktop",
+    "appId": "com.bidding.workflow.desktop",
     "productName": "标书编写助手",
     "directories": {
       "output": "release"

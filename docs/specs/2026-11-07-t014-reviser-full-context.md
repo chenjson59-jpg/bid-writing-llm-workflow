@@ -17,15 +17,15 @@ AGENTS.md 第 5.4 节要求：「Reviser 必须保留章节计划、评分因素
 
 ## 2. 输入、输出与副作用
 
-- 提示词签名变更（内部函数，唯一调用方是 `agents._reviser`，无外部/HTTP 消费方）：
+- 提示词签名变更（内部函数，唯一调用方是 `workflow._reviser`，无外部/HTTP 消费方）：
 
   ```python
   build_reviser_prompt(plan, draft, review, tender, profile, retrieved,
                        *, schema=None) -> list[dict[str, str]]
   ```
 
-- `_reviser` 与 `section_agent` 调用链透传 `tender`、`profile`、`retrieved`、`schema`
-  （`section_agent` 现有入参已全部具备，无需改公开签名）。
+- `_reviser` 与 `run_section_workflow` 调用链透传 `tender`、`profile`、`retrieved`、`schema`
+  （`run_section_workflow` 现有入参已全部具备，无需改公开签名）。
 - 输出仍是修订后的章节 Markdown 字符串，模型协议、任务状态、HTTP API、数据库与
   产物结构均无变化。
 - 系统提示词 `_REVISER_SYSTEM` 继承的 `_build_system_rules()` 已含不编造、报价占位、

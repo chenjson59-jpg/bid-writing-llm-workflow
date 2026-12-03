@@ -18,7 +18,7 @@
 |---|---|---|
 | Web 端口 | `8001` | 前端静态页与 `/api` 共用，uvicorn 监听 |
 | Redis 宿主端口 | `6382` | 仅绑定 `127.0.0.1`，不对公网暴露 |
-| 部署目录 | `~/group_2/CJS/bid-writing-multi-agent` | 示例路径，可整体替换 |
+| 部署目录 | `~/group_2/CJS/bid-writing-llm-workflow` | 示例路径，可整体替换 |
 | 运行时目录 | `upload/`、`chroma_db/`、`logs/` | 均按仓库根目录锚定，不依赖当前工作目录 |
 | 进程 | uvicorn ×1、celery worker ×1、redis 容器 ×1 | worker 与 API 必须能访问同一份 `upload/files/` |
 
@@ -47,7 +47,7 @@ python3 -V                                     # 需 ≥3.12（pyproject 要求�
 curl -s -o /dev/null -w '%{http_code}\n' --max-time 8 https://ark.cn-beijing.volces.com  # 期望 401/404，不是空或超时
 
 cd ~/group_2
-git clone git@github.com:chenjson59-jpg/bid-writing-multi-agent.git bidding && cd bidding
+git clone git@github.com:chenjson59-jpg/bid-writing-llm-workflow.git bidding && cd bidding
 curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.local/bin/env
 uv sync
 ```
@@ -60,7 +60,7 @@ uv sync
 |---|---|---|
 | 本地打包上传（推荐） | 服务器无 GitHub 凭据、或本地有未提交改动 | 见下方 `tar` + `scp` 命令 |
 | 部署密钥 | 需要在服务器上 `git pull` 长期更新 | `ssh-keygen -t ed25519 -f ~/.ssh/bidding -N ""`，把 `~/.ssh/bidding.pub` 加到仓库 **Settings → Deploy keys**（只读），再 `GIT_SSH_COMMAND='ssh -i ~/.ssh/bidding' git clone ...` |
-| HTTPS + PAT | 临时拉取 | `git clone https://github.com/chenjson59-jpg/bid-writing-multi-agent.git`，用户名填 GitHub 账号，密码填 Personal Access Token（`repo` 读权限） |
+| HTTPS + PAT | 临时拉取 | `git clone https://github.com/chenjson59-jpg/bid-writing-llm-workflow.git`，用户名填 GitHub 账号，密码填 Personal Access Token（`repo` 读权限） |
 
 > **注意未提交改动**：`git clone` 只拉已提交的内容。本地若有尚未提交的改动（例如新增页面），
 > 服务器上的后端与本地构建出的前端就会不一致，表现为新页面报 404 或功能缺失。

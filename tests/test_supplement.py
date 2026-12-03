@@ -207,6 +207,9 @@ def test_supplement_adds_uncovered_factor(bid_env):
     out = Path(report.output_dir)
     assert (out / "report.json").is_file()
     assert (out / "bid.md").is_file()
+    # T-051：补写产物机器时间戳统一 UTC
+    out_report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert out_report["generated_at"].endswith("+00:00")
     assert "补充：投标报价" in (out / "bid.md").read_text(encoding="utf-8")
     # 原产物仍保留，可与新产物对比
     assert (bid_env / BID_ID / "report.json").is_file()
@@ -229,3 +232,26 @@ def test_supplement_plan_lists_names(tmp_path, monkeypatch):
     monkeypatch.setattr(supplement, "BIDS_DIR", root)
 
     assert supplement.supplement_plan(BID_ID) == ["投标报价"]
+
+# ---- T-051：同秒产物目录碰撞 ----
+
+
+def test_supplement_same_second_collision_uses_suffixed_dir(bid_env, monkeypatch):
+    from datetime import datetime as _dt
+
+    class _FixedDateTime:
+        """固定时钟：naive 本地时间与 UTC 时间双轨返回。"""
+
+        @classmethod
+        def now(cls, tz=None):
+            if tz is not None:
+                return _dt(2026, 11, 21, 14, 0, 0, tzinfo=tz)
+            return _dt(2026, 11, 21, 22, 0, 0)
+
+    monkeypatch.setattr(supplement, "datetime", _FixedDateTime)
+    base = bid_env / "0123456789abcdef-20261121-220000"
+    base.mkdir(parents=True)
+
+    report = supplement.run_supplement(BID_ID, caller=EchoCaller())
+    assert Path(report.output_dir).name == "0123456789abcdef-20261121-220000-2"
+    assert base.is_dir()  # 既有目录未被覆盖

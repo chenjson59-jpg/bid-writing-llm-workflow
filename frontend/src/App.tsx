@@ -370,7 +370,7 @@ export default function App() {
   return (
     <div className={`flex min-h-screen bg-slate-950 text-slate-100 ${bottomPad}`}>
       <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 p-4">
-        <h1 className="text-sm font-bold leading-5">招标文件多智能体系统</h1>
+        <h1 className="text-sm font-bold leading-5">标书智能编写系统</h1>
         <nav className="mt-6 flex-1 space-y-1">
           {navItems.map((item) => (
             <button

@@ -78,14 +78,14 @@ suggestions、placeholder_count），引用编号是否越界、无检索是否�
 
 ## 4. 接入点与兼容性
 
-- `section_agent`（agents.py）：在最终草稿选定后统一执行规则检查（含 placeholder
+- `run_section_workflow`（workflow.py）：在最终草稿选定后统一执行规则检查（含 placeholder
   分支，其标准文本不会触发任何错误），结果挂到 `SectionDraft.rule_check`；规则检查
   不参与修订循环的分数比较，不改变现有写作/修订行为。
 - `build_report`（assembly.py）：以报告时重算为准（`draft.rule_check` 存在则复用，
   否则现场计算），把结果注入 `sections[*].rule_check`，并填充报告级
   `rule_checks` 与 `rule_error_count`；**不写入 `warnings`**，保持两套输出分离。
 - 三条生成路径（pipeline 主链路、supplement 补写、sections 重写）都经过
-  `section_agent`，自动获得规则检查；`load_drafts` 还原旧产物时 `rule_check`
+  `run_section_workflow`，自动获得规则检查；`load_drafts` 还原旧产物时 `rule_check`
   默认 `None`，`rebuild_artifact` → `build_report` 会基于磁盘正文重算补齐。
 - 前端 `types.ts` 增加可选 `rule_check` 类型字段；本期不做 UI 呈现（属 T-017），
   不改变现有页面行为。
@@ -97,7 +97,7 @@ suggestions、placeholder_count），引用编号是否越界、无检索是否�
    `CITE_EMPTY`、`CITE_OUT_OF_RANGE`（含 `[0]`）、`CITE_DOC_MISMATCH`
    （metadata 与 id 前缀两种来源）、合法 doc_id 通过、三类报价模式命中、
    「30 分/2026 年/报价表」等不误伤、占位符事实提取、重复标记去重；
-2. `tests/test_bid_writer.py` 集成断言：`section_agent` 产出的草稿带 `rule_check`
+2. `tests/test_bid_writer.py` 集成断言：`run_section_workflow` 产出的草稿带 `rule_check`
    且 FakeCaller 输出越界引用时被判定；`build_report` 的 `rule_checks`、
    `rule_error_count` 与 `sections[*].rule_check` 正确，且 `warnings` 不被规则结果污染；
 3. LLM `ReviewResult` 字段与语义评分流程保持不变，规则结果独立字段输出；

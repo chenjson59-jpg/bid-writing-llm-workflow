@@ -79,8 +79,8 @@ PDF
 | A15 | 章节感知分块 | `src/vectorstore/chunking.py::chunk_document` |
 | A16 | 幂等入库 | `src/vectorstore/ingest.py::ingest_document` |
 | A17 | 共享检索 | `src/vectorstore/retrieval.py::ChromaRetriever` |
-| A18 | 大纲生成与归一化 | `src/bid_writer/agents.py` |
-| A19 | 章节写作—评审—修订循环 | `src/bid_writer/agents.py::section_agent` |
+| A18 | 大纲生成与归一化 | `src/bid_writer/workflow.py` |
+| A19 | 章节写作—评审—修订循环 | `src/bid_writer/workflow.py::run_section_workflow` |
 | A20 | 覆盖报告计算 | `src/bid_writer/assembly.py::build_report` |
 | A21 | Markdown → Word | `src/bid_writer/docx_export.py` |
 | A22 | 任务状态与进度节流 | `src/tasks.py`、`api/dispatch.py` |
@@ -1827,8 +1827,8 @@ def report(message):
 | A15 分块 | `src/vectorstore/chunking.py::chunk_document` | 450/700/80/10 |
 | A16 幂等入库 | `src/vectorstore/ingest.py::ingest_document` | 批大小 64 |
 | A17 共享检索 | `src/vectorstore/retrieval.py` | `top_k=6` |
-| A18 大纲 | `src/bid_writer/agents.py` | 25 章节提示上限 |
-| A19 章节循环 | `src/bid_writer/agents.py::section_agent` | 75 分、1 次修订 |
+| A18 大纲 | `src/bid_writer/workflow.py` | 25 章节提示上限 |
+| A19 章节循环 | `src/bid_writer/workflow.py::run_section_workflow` | 75 分、1 次修订 |
 | A20 覆盖报告 | `src/bid_writer/assembly.py::build_report` | 标题模糊匹配 |
 | A21 Word 导出 | `src/bid_writer/docx_export.py` | 宋体/黑体 |
 | A22 任务进度 | `src/tasks.py`、`api/dispatch.py` | 0.5 秒、50 条 |
@@ -1999,10 +1999,10 @@ JOB_TTL = 86400
 一次投标编写 = 6 个阶段，全部由 [`run_bid_writer`](../src/pipeline.py)（`src/pipeline.py`，约 L305 起）串起来：
 
 ```
-① 规划大纲   plan_sections()          agents.py
+① 规划大纲   plan_sections()          workflow.py
 ② 准备检索   ChromaRetriever()        vectorstore/retrieval.py
 ③ 并行写作   run_write_pipeline()     graph.py
-④ 单章循环   section_agent()          agents.py   （写→评→改，可能多轮）
+④ 单章循环   run_section_workflow()          workflow.py   （写→评→改，可能多轮）
 ⑤ 汇总报告   assemble_markdown()       assembly.py
               build_report()
 ⑥ 导出 Word  markdown_to_docx()       docx_export.py
@@ -2023,11 +2023,11 @@ JOB_TTL = 86400
 | ②③ 检索与扇出 | `ChromaRetriever`、`run_write_pipeline` | `collection_name(tender.doc_type)` 决定集合名；`doc_id` 过滤 |
 | ⑤⑥ 汇总落盘 | `assemble_markdown`、`build_report`、`markdown_to_docx` | Word 导出失败只进 `warnings`，不阻断 Markdown 与报告 |
 
-**记住**：入口只负责「组装 + 编排 + 落盘」，具体智能逻辑都在 [`agents.py`](../src/bid_writer/agents.py) / [`graph.py`](../src/bid_writer/graph.py)。产物目录是 `upload/bids/<doc_id>-<时间戳>/`。
+**记住**：入口只负责「组装 + 编排 + 落盘」，具体智能逻辑都在 [`workflow.py`](../src/bid_writer/workflow.py) / [`graph.py`](../src/bid_writer/graph.py)。产物目录是 `upload/bids/<doc_id>-<时间戳>/`。
 
 ### 三、阶段① 大纲规划：`plan_sections`
 
-位置：[`agents.py`](../src/bid_writer/agents.py) 的 `plan_sections`（L44）。
+位置：[`workflow.py`](../src/bid_writer/workflow.py) 的 `plan_sections`（L44）。
 
 三层结构：
 
@@ -2076,13 +2076,13 @@ plan_sections (L44)
 位置：[`graph.py`](../src/bid_writer/graph.py) 的 `run_write_pipeline`（L23，全文 65 行）。
 
 - 检索在扇出前串行完成：占位章节直接给空片段，其余章节统一调 `retrieve(query, top_k)`；
-- `ThreadPoolExecutor(max_workers=settings.bid_writer_max_concurrency)` 按章节扇出 `section_agent`；
+- `ThreadPoolExecutor(max_workers=settings.bid_writer_max_concurrency)` 按章节扇出 `run_section_workflow`；
 - `as_completed` 收集后按 `plan.order` 排序返回；
 - 没有状态图与运行时自主决策，Planner/Writer/Reviewer/Reviser 是职责固定的函数节点。
 
-### 六、阶段④ 单章循环：`section_agent`
+### 六、阶段④ 单章循环：`run_section_workflow`
 
-位置：[`agents.py`](../src/bid_writer/agents.py) 的 `section_agent`（L326–L366）。
+位置：[`workflow.py`](../src/bid_writer/workflow.py) 的 `run_section_workflow`（L326–L366）。
 
 ```
 占位章节 → placeholder_section() L367，直接返回【待填写：标题】，不调模型
@@ -2170,8 +2170,8 @@ plan_sections (L44)
 | 想改什么 | 看哪里 |
 |---|---|
 | 章节策略/占位符/缺失字段逻辑 | `schema.py`：`choose_strategy` L71、`extract_placeholders` L85、`WriteOptions` L208 |
-| 大纲生成规则 | `agents.py`：`plan_sections` 及其子函数 L44–L315 |
-| 单个章节写/评/改循环 | `agents.py`：`section_agent` L326–L366 |
+| 大纲生成规则 | `workflow.py`：`plan_sections` 及其子函数 L44–L315 |
+| 单个章节写/评/改循环 | `workflow.py`：`run_section_workflow` L326–L366 |
 | 并发行/检索串行 | `graph.py` L23 + `retrieval.py` |
 | 提示词话术/硬约束 | `prompts.py` 全文件 |
 | 覆盖报告字段/判定 | `assembly.py` L57 + `schema.py` 的 `BidReport`（L249） |

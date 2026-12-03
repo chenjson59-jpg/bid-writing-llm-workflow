@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -236,19 +236,20 @@ def rebuild_artifact(
     company = str(report_data.get("bidder") or "")
     profile = BidderProfile(company_name=company)
     now = datetime.now()
+    now_utc = datetime.now(UTC)
 
     markdown = assemble_markdown(
         tender.project_name, company, drafts, now.strftime("%Y年%m月%d日")
     )
     ledger = build_fact_ledger(tender)
     report = build_report(
-        doc_id, tender.project_name, company, drafts, tender, profile, now,
+        doc_id, tender.project_name, company, drafts, tender, profile, now_utc,
         ledger=ledger,
     )
 
     # 保留首次生成信息与本次运行无关的字段
     report.generated_at = str(report_data.get("generated_at") or report.generated_at)
-    report.updated_at = now.isoformat(timespec="seconds")
+    report.updated_at = now_utc.isoformat(timespec="seconds")
     report.missing_profile_fields = list(report_data.get("missing_profile_fields") or [])
     report.supplement_of = str(report_data.get("supplement_of") or "")
     # T-017：重建不产生新检索器，降级标志从旧报告粘性保留，避免信号在编辑/重写后丢失
@@ -341,8 +342,8 @@ def rewrite_sections(
         raise BidWriteError("所选章节均已锁定，无法重写")
     skipped = len(targets) - len(runnable)
 
-    from src.bid_writer.agents import default_caller, section_agent
     from src.bid_writer.usage import default_meter
+    from src.bid_writer.workflow import default_caller, run_section_workflow
 
     tender = load_extraction(str(report_data.get("doc_id") or ""))
     ledger = build_fact_ledger(tender)
@@ -354,7 +355,7 @@ def rewrite_sections(
 
     for entry in runnable:
         plan = SectionPlan(**entry["plan"])
-        draft = section_agent(
+        draft = run_section_workflow(
             plan,
             tender,
             profile,
