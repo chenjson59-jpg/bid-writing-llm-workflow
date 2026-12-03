@@ -13,16 +13,19 @@ import argparse
 import copy
 import json
 import re
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from eval.harness import realmode
 from eval.harness.writing_metrics import (
     ARM_A,
     ARM_B,
     ARMS,
+    _delta_to_jsonable,
     ab_delta,
     build_writing_report,
     compare_metrics,
@@ -125,6 +128,25 @@ class ScriptedRetriever:
         return copy.deepcopy(self._chunks[query])
 
 
+class LenientScriptedRetriever(ScriptedRetriever):
+    """T-054 真实模式检索：夹具未命中时降级为空检索并记录，不抛 KeyError。
+
+    真实 planner 生成的章节标题不固定，无法保证命中离线 retrieval.json 键；
+    真实 Embedding/Chroma 检索明确为不做项，未命中即按检索降级处理并在报告留痕。
+    """
+
+    def __init__(self, chunks_by_title: dict[str, list[dict[str, Any]]]) -> None:
+        super().__init__(chunks_by_title)
+        self.misses: list[str] = []
+
+    def __call__(self, query: str, top_k: int) -> list[dict[str, Any]]:
+        try:
+            return super().__call__(query, top_k)
+        except KeyError:
+            self.misses.append(query)
+            return []
+
+
 @dataclass
 class WritingSample:
     """一份编写评测样本的全部离线输入与冻结期望。"""
@@ -203,9 +225,15 @@ def execute_arm(
     sample: WritingSample,
     arm: str,
     *,
-    caller_factory: Callable[[dict[str, list[dict[str, Any]]]], WritingCaller] = WritingCaller,
+    caller_factory: Callable[..., Any] = WritingCaller,
+    enforce_planner_guard: bool = True,
+    retriever: Callable[[str, int], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """对单个样本跑一个 A/B 臂，返回未剔除易变字段的完整指标。"""
+    """对单个样本跑一个 A/B 臂，返回未剔除易变字段的完整指标。
+
+    enforce_planner_guard 仅对脚本 WritingCaller 生效（真实 caller 没有
+    consumption 计数）；retriever 为 None 时沿用严格脚本检索（离线默认）。
+    """
     if arm not in ARMS:
         raise ValueError(f"未知评测臂：{arm}")
     options = _write_options(arm)
@@ -224,14 +252,16 @@ def execute_arm(
         caller=caller,
         schema=schema,
     )
-    assert_planner_consumed(raw_caller)
+    if enforce_planner_guard:
+        assert_planner_consumed(raw_caller)
 
+    retriever = retriever or ScriptedRetriever(sample.retrieval)
     drafts = run_write_pipeline(
         plans,
         sample.tender,
         sample.profile,
         options,
-        ScriptedRetriever(sample.retrieval),
+        retriever,
         caller,
         max_concurrency=1,
         schema=schema,
@@ -302,6 +332,95 @@ def run_all(datasets_dir: Path | None = None) -> list[dict[str, Any]]:
     return results
 
 
+def _default_real_caller(sample: WritingSample) -> Any:
+    """真实模式默认 caller 工厂：生产 DeepSeek caller 与样本内容无关。"""
+    return realmode.build_real_caller()
+
+
+def run_real(
+    datasets_dir: Path | None = None,
+    *,
+    run_dir: Path | None = None,
+    caller_factory: Callable[[WritingSample], Any] | None = None,
+) -> dict[str, Any]:
+    """T-054 真实 caller 模式：真实 LLM 跑两臂，检索仍用离线夹具（宽松降级）。
+
+    caller_factory 接收当前样本（测试可据此注入 WritingCaller）；不与冻结期望做
+    门禁比较，compare_metrics 结果仅作信息性 diff 截断入报告。每臂独立构造真实
+    caller 并由独立 UsageMeter 统计真实 token；真实 Embedding/Chroma 检索为明确
+    不做项，未命中检索夹具即按降级留痕。
+    """
+    factory = caller_factory or _default_real_caller
+    if run_dir is None:
+        run_dir = realmode.new_real_run_dir("writing")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    started_at = datetime.now(UTC).isoformat()
+
+    datasets_dir = datasets_dir or (
+        Path(__file__).resolve().parents[1] / "datasets" / "golden"
+    )
+    sample_reports: list[dict[str, Any]] = []
+    for sample_dir in discover_sample_dirs(datasets_dir):
+        sample = load_writing_sample(sample_dir)
+        entry: dict[str, Any] = {
+            "name": sample.name,
+            "smoke_passed": False,
+            "error": None,
+            "arms": {},
+            "ab_delta": {},
+        }
+        projected_metrics: dict[str, dict[str, Any]] = {}
+        try:
+            for arm in ARMS:
+                raw_caller = factory(sample)
+                retriever = LenientScriptedRetriever(sample.retrieval)
+                actual = execute_arm(
+                    sample,
+                    arm,
+                    caller_factory=lambda fixtures, caller=raw_caller: caller,
+                    enforce_planner_guard=False,
+                    retriever=retriever,
+                )
+                projected = project_volatile(actual)
+                projected_metrics[arm] = projected
+                expected_arm = (sample.expected.get("arms") or {}).get(arm, {})
+                info_diffs = compare_metrics(projected, expected_arm)
+                arm_dir = run_dir / sample.name
+                arm_dir.mkdir(parents=True, exist_ok=True)
+                (arm_dir / f"{arm}.metrics.json").write_text(
+                    json.dumps(projected, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                entry["arms"][arm] = {
+                    "metrics": projected,
+                    "diff_count": len(info_diffs),
+                    "diffs": info_diffs[: realmode.MAX_INFO_DIFFS],
+                    "retrieval_misses": list(retriever.misses),
+                    "retrieval_degraded": bool(retriever.misses)
+                    or bool(sample.config.get("retrieval_degraded", False)),
+                }
+            entry["ab_delta"] = _delta_to_jsonable(
+                ab_delta(projected_metrics[ARM_A], projected_metrics[ARM_B])
+            )
+            entry["smoke_passed"] = True
+        except Exception as exc:  # noqa: BLE001 - 冒烟边界需记录任意网络/模型失败，不中断其余样本
+            entry["error"] = {"type": type(exc).__name__, "message": str(exc)}
+        sample_reports.append(entry)
+
+    report = {
+        "schema_version": 1,
+        "kind": "writing_real_eval",
+        "mode": realmode.MODE_REAL,
+        "started_at": started_at,
+        "run_dir": str(run_dir),
+        "samples": sample_reports,
+    }
+    (run_dir / realmode.WRITING_REPORT_NAME).write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return report
+
+
 def _percent(value: float | None) -> str:
     return "n/a" if value is None else f"{value * 100:.1f}%"
 
@@ -333,10 +452,53 @@ def format_summary(results: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _main_real(args: argparse.Namespace) -> int:
+    """真实 caller 模式入口：配置预检（退出码 2）→ 两臂非门禁冒烟（失败退出码 1）。"""
+    try:
+        # 预检在创建运行目录之前失败，避免半成品；caller 在 run_real 内按臂构造
+        realmode.ensure_real_configured()
+        report = run_real()
+    except realmode.RealCallerConfigError as exc:
+        print(f"真实模式配置错误：{exc}", file=sys.stderr)
+        return 2
+    for sample in report["samples"]:
+        if sample["smoke_passed"]:
+            print(f"[REAL] [OK] {sample['name']}（两臂冒烟通过）")
+        else:
+            error = sample["error"] or {}
+            print(
+                f"[REAL] [FAIL] {sample['name']}："
+                f"{error.get('type', 'Unknown')} {error.get('message', '')}"
+            )
+    passed = sum(1 for sample in report["samples"] if sample["smoke_passed"])
+    total = len(report["samples"])
+    print(f"\n真实模式冒烟汇总：{passed}/{total} 份样本两臂通过（非门禁，不与冻结基线比较）")
+    print(f"报告目录：{report['run_dir']}")
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(f"报告副本：{args.out}")
+    return 0 if passed == total else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="编写阶段 Golden Data 离线评测（T-022）")
     parser.add_argument("--out", type=Path, default=None, help="可选：把 JSON 报告写入该路径")
+    parser.add_argument(
+        "--real",
+        action="store_true",
+        help="真实 caller 模式：调用真实 LLM（付费触网），只做非门禁冒烟；默认离线",
+    )
     args = parser.parse_args(argv)
+    try:
+        mode = realmode.resolve_mode(real_flag=args.real)
+    except ValueError as exc:
+        print(f"模式参数错误：{exc}", file=sys.stderr)
+        return 2
+    if mode == realmode.MODE_REAL:
+        return _main_real(args)
 
     results = run_all()
     all_passed = True

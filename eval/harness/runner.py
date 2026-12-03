@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import tempfile
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from eval.harness import realmode
 from eval.harness.loader import (
     GoldenCaller,
     GoldenSample,
@@ -36,6 +40,8 @@ class EvalResult:
     diffs: list[str] = field(default_factory=list)
     actual: dict[str, Any] = field(default_factory=dict)
     metrics: dict[str, Any] = field(default_factory=dict)
+    # 投影前捕获的模型名（投影会剔除该易变键），供真实模式报告使用
+    model: str = ""
 
 
 def project_document(doc: dict[str, Any]) -> dict[str, Any]:
@@ -79,17 +85,28 @@ def _diff(path: str, actual: Any, expected: Any) -> list[str]:
     return []
 
 
-def run_sample(sample: GoldenSample, work_dir: Path) -> EvalResult:
-    """在指定工作目录（通常是临时目录）运行单样本并比较期望产物。"""
+def run_sample(
+    sample: GoldenSample,
+    work_dir: Path,
+    *,
+    caller: Any | None = None,
+) -> EvalResult:
+    """在指定工作目录（通常是临时目录）运行单样本并比较期望产物。
+
+    caller 为 None 时使用脚本化 GoldenCaller（离线默认）；T-054 真实模式注入
+    生产 DeepSeekModelCaller，比较与指标投影逻辑两模式完全共用。
+    """
     work_dir.mkdir(parents=True, exist_ok=True)
     doc = markdown_to_parsed_doc(sample.markdown, sample.meta)
-    caller = GoldenCaller(sample.fixtures)
+    if caller is None:
+        caller = GoldenCaller(sample.fixtures)
     output_dir = work_dir / sample.name
     result_doc = run_extraction(doc, caller=caller, output_dir=output_dir, force=True)
 
     expected_path = sample.root / "expected_extraction.json"
     expected = project_document(json.loads(expected_path.read_text(encoding="utf-8")))
-    actual = project_document(result_doc.to_dict())
+    raw_doc = result_doc.to_dict()
+    actual = project_document(raw_doc)
     diffs = _diff("", actual, expected)
     metrics = evaluate_sample(sample.name, actual, expected, sample.markdown)
     return EvalResult(
@@ -98,6 +115,7 @@ def run_sample(sample: GoldenSample, work_dir: Path) -> EvalResult:
         diffs=diffs,
         actual=actual,
         metrics=metrics,
+        model=(raw_doc.get("extraction_meta") or {}).get("model", "") or "",
     )
 
 
@@ -109,6 +127,86 @@ def run_all(datasets_dir: Path | None = None) -> list[EvalResult]:
         for sample in samples:
             results.append(run_sample(sample, Path(tmp)))
     return results
+
+
+def _smoke_check(sample: GoldenSample, actual: dict[str, Any]) -> bool:
+    """真实模式冒烟判定：链路跑完且 doc_id 与样本一致。
+
+    真实 LLM 输出非确定性，不做冻结基线 pass/fail 门禁，只校验结构完整性。
+    """
+    return bool(actual.get("doc_id")) and actual.get("doc_id") == sample.meta.get("doc_id")
+
+
+def _default_real_caller(sample: GoldenSample) -> Any:
+    """真实模式默认 caller 工厂：生产 DeepSeek caller 与样本内容无关。"""
+    return realmode.build_real_caller()
+
+
+def run_real(
+    datasets_dir: Path | None = None,
+    *,
+    run_dir: Path | None = None,
+    caller_factory: Callable[[GoldenSample], Any] | None = None,
+) -> dict[str, Any]:
+    """T-054 真实 caller 模式：非门禁冒烟 + 同一套字段指标 + 信息性 diff。
+
+    caller_factory 接收当前样本（测试可据此注入 GoldenCaller）；默认 None 时在
+    调用期解析模块级 _default_real_caller（便于 monkeypatch）。每个样本独立构造
+    caller，单样本失败显式记录，不回退夹具、不改写 golden，产物只写 run_dir
+    （tmp_output/eval-real 下，已 gitignore）。
+    """
+    factory = caller_factory or _default_real_caller
+    if run_dir is None:
+        run_dir = realmode.new_real_run_dir("extraction")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    started_at = datetime.now(UTC).isoformat()
+
+    samples = load_all(datasets_dir)
+    sample_reports: list[dict[str, Any]] = []
+    eval_results: list[EvalResult] = []
+    with tempfile.TemporaryDirectory(prefix="golden_real_eval_") as tmp:
+        for sample in samples:
+            entry: dict[str, Any] = {
+                "name": sample.name,
+                "smoke_passed": False,
+                "error": None,
+                "metrics": {},
+                "diff_count": 0,
+                "diffs": [],
+            }
+            try:
+                result = run_sample(sample, Path(tmp), caller=factory(sample))
+                sample_dir = run_dir / sample.name
+                sample_dir.mkdir(parents=True, exist_ok=True)
+                (sample_dir / "extraction.actual.json").write_text(
+                    json.dumps(result.actual, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                entry["smoke_passed"] = _smoke_check(sample, result.actual)
+                entry["metrics"] = result.metrics
+                entry["diff_count"] = len(result.diffs)
+                entry["diffs"] = result.diffs[: realmode.MAX_INFO_DIFFS]
+                eval_results.append(result)
+            except Exception as exc:  # noqa: BLE001 - 冒烟边界需记录任意网络/模型失败，不中断其余样本
+                entry["error"] = {"type": type(exc).__name__, "message": str(exc)}
+            sample_reports.append(entry)
+
+    model = eval_results[0].model if eval_results else ""
+    aggregate = build_report(eval_results)["aggregate"] if eval_results else {}
+    report = {
+        "schema_version": 1,
+        "kind": "extraction_real_eval",
+        "mode": realmode.MODE_REAL,
+        "started_at": started_at,
+        "run_dir": str(run_dir),
+        "model": model,
+        "samples": sample_reports,
+        "aggregate": aggregate,
+    }
+    (run_dir / realmode.EXTRACTION_REPORT_NAME).write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return report
 
 
 def _display_width(text: str) -> int:
@@ -184,10 +282,53 @@ def format_metrics_section(
     return "\n".join(lines)
 
 
+def _main_real(args: argparse.Namespace) -> int:
+    """真实 caller 模式入口：配置预检（退出码 2）→ 非门禁冒烟（失败退出码 1）。"""
+    try:
+        # 预检在创建运行目录之前失败，避免半成品；caller 在 run_real 内按样本构造
+        realmode.ensure_real_configured()
+        report = run_real()
+    except realmode.RealCallerConfigError as exc:
+        print(f"真实模式配置错误：{exc}", file=sys.stderr)
+        return 2
+    for entry in report["samples"]:
+        if entry["smoke_passed"]:
+            print(f"[REAL] [OK] {entry['name']}（信息性差异 {entry['diff_count']} 条）")
+        else:
+            error = entry["error"] or {}
+            print(
+                f"[REAL] [FAIL] {entry['name']}："
+                f"{error.get('type', 'Unknown')} {error.get('message', '')}"
+            )
+    passed = sum(1 for entry in report["samples"] if entry["smoke_passed"])
+    total = len(report["samples"])
+    print(f"\n真实模式冒烟汇总：{passed}/{total} 份样本通过（非门禁，不与冻结基线比较）")
+    print(f"报告目录：{report['run_dir']}")
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(f"报告副本：{args.out}")
+    return 0 if passed == total else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Golden Data 离线评测（T-020/T-021）")
     parser.add_argument("--out", type=Path, default=None, help="可选：把 JSON 报告写入该路径")
+    parser.add_argument(
+        "--real",
+        action="store_true",
+        help="真实 caller 模式：调用真实 LLM（付费触网），只做非门禁冒烟；默认离线",
+    )
     args = parser.parse_args(argv)
+    try:
+        mode = realmode.resolve_mode(real_flag=args.real)
+    except ValueError as exc:
+        print(f"模式参数错误：{exc}", file=sys.stderr)
+        return 2
+    if mode == realmode.MODE_REAL:
+        return _main_real(args)
 
     results = run_all()
     for result in results:
