@@ -133,8 +133,10 @@ chroma_db/                   # 本地向量库
 - **MinerU 单文件限 200 页**，超过时自动均衡分片；合并时用 `content_list.json`
   的 `page_idx` 加分片页偏移还原原始页码。
 - **嵌入走火山方舟**。用 `openai` SDK 直连火山方舟 OpenAI 兼容端点
-  （`EMBEDDING_BASE_URL`），默认模型 `doubao-embedding-vision`（2048 维，可换
-  `doubao-embedding-large`），显式传 `encoding_format="float"` 返回浮点向量。
+  （`EMBEDDING_BASE_URL`），默认模型 `doubao-embedding-vision`（2048 维；多模态模型，
+  纯文本嵌入为正常用法，agent plan/coding 套餐端点可用）。文本专用的 `doubao-embedding-large`
+  仅标准按量端点 `/api/v3` 可用，plan/coding 端点会返回 `UnsupportedModel`；切换嵌入模型后
+  必须清空集合并重新入库，禁止新旧向量混用。显式传 `encoding_format="float"` 返回浮点向量。
 - **入库幂等**：先 upsert 新块，再删除同一 `doc_id` 下不再存在的旧块；
   内容未变的块按 `content_sha256` 跳过重新嵌入。
 - **删文档级联清向量**：删除文档时清理 Chroma 两个已知集合中该 `doc_id` 的全部片段，
