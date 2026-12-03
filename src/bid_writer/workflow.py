@@ -1,7 +1,7 @@
-"""投标编写代理（docs/algorithms.md A18 大纲生成、A19 章节写作循环）。
+"""投标编写工作流（docs/algorithms.md A18 大纲生成、A19 章节写作循环）。
 
 - `plan_sections`：策划章节大纲（LLM 策划 + 确定性兜底 + 归一化）。
-- `section_agent`：单个章节的「检索 → 写作 → 评审 → 修订」循环。
+- `run_section_workflow`：单个章节的「检索 → 写作 → 评审 → 修订」循环。
 
 模型调用通过 `ModelCaller` 协议注入，测试可用 fake 隔离网络；默认使用
 DeepSeek。评审失败降级为 0 分，写作/修订失败则向上抛 `BidWriteError`。
@@ -327,7 +327,7 @@ def _renumber(plans: list[SectionPlan]) -> list[SectionPlan]:
 # A19 章节写作循环
 # ---------------------------------------------------------------------------
 
-def section_agent(
+def run_section_workflow(
     plan: SectionPlan,
     tender,
     profile,

@@ -449,17 +449,17 @@ def test_fill_placeholders_malicious_marker_is_text_only(env):
         sections.fill_placeholders(env, [_fill_item("../evil", "x")])
 
 
-def test_fill_placeholders_does_not_call_model_or_agent(env, monkeypatch):
-    from src.bid_writer import agents
+def test_fill_placeholders_does_not_call_model_or_workflow(env, monkeypatch):
+    from src.bid_writer import workflow
 
     def boom_caller():
         raise AssertionError("占位符回填不得实例化模型调用器")
 
-    def boom_agent(*args, **kwargs):
-        raise AssertionError("占位符回填不得调用写作 Agent")
+    def boom_workflow(*args, **kwargs):
+        raise AssertionError("占位符回填不得调用写作工作流")
 
-    monkeypatch.setattr(agents, "default_caller", boom_caller)
-    monkeypatch.setattr(agents, "section_agent", boom_agent)
+    monkeypatch.setattr(workflow, "default_caller", boom_caller)
+    monkeypatch.setattr(workflow, "run_section_workflow", boom_workflow)
 
     # 先准备含占位符的章节，否则会在「标记不存在」校验处提前 422，
     # 无法验证完整回填链路的零 LLM 约束

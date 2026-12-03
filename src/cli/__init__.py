@@ -17,7 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
     """构建顶层解析器并注册全部子命令。"""
     parser = argparse.ArgumentParser(
         prog="src.cli",
-        description="招标文件多智能体系统命令行",
+        description="标书智能编写系统命令行",
     )
     subparsers = parser.add_subparsers(dest="command")
     doctor.register(subparsers)

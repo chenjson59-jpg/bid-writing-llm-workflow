@@ -286,7 +286,7 @@ class _EmptyRetriever:
 @pytest.fixture
 def bid_workspace(tmp_path, monkeypatch):
     from src import pipeline
-    from src.bid_writer import agents
+    from src.bid_writer import workflow
     from src.extraction.extractor import run_extraction
     from src.vectorstore import retrieval
 
@@ -307,7 +307,7 @@ def bid_workspace(tmp_path, monkeypatch):
     parsed = pipeline.run_parse(pdf, parser="local")
     run_extraction(parsed, caller=_ExtractCaller(), force=True)
 
-    monkeypatch.setattr(agents, "default_caller", lambda: _BidCaller())
+    monkeypatch.setattr(workflow, "default_caller", lambda: _BidCaller())
     monkeypatch.setattr(retrieval, "ChromaRetriever", _EmptyRetriever)
     return parsed.doc_id
 

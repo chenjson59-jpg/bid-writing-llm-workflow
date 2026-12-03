@@ -29,12 +29,12 @@ from eval.harness.writing_metrics import (
     project_volatile,
     summarize_report,
 )
-from src.bid_writer.agents import plan_sections
 from src.bid_writer.assembly import build_report
 from src.bid_writer.graph import run_write_pipeline
 from src.bid_writer.profile_schema import infer_profile_schema
 from src.bid_writer.schema import PROFILE_FIELD_LABELS, BidderProfile, WriteOptions
 from src.bid_writer.usage import UsageMeter
+from src.bid_writer.workflow import plan_sections
 from src.extraction.schema import TenderDocument
 
 # 固定时钟：信封不含真实时间戳，保证同结果序列化字节一致

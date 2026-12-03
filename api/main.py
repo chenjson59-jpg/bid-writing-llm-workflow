@@ -28,7 +28,7 @@ async def lifespan(_app: FastAPI):
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="招标文件多智能体系统", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="标书智能编写系统", version="0.1.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,

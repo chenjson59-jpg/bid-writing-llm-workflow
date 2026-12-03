@@ -1,7 +1,7 @@
 [project]
 name = "bidding"
 version = "0.1.0"
-description = "招标文件多智能体系统"
+description = "标书智能编写系统"
 requires-python = ">=3.12"
 dependencies = [
     "asyncpg>=0.32.0",

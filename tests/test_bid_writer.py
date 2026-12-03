@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from src.bid_writer import agents, assembly
-from src.bid_writer.agents import plan_sections, section_agent
+from src.bid_writer import assembly, workflow
 from src.bid_writer.schema import (
     BidderProfile,
     BidReport,
@@ -13,6 +12,7 @@ from src.bid_writer.schema import (
     SectionPlan,
     choose_strategy,
 )
+from src.bid_writer.workflow import plan_sections, run_section_workflow
 from src.extraction.schema import TenderDocument
 
 
@@ -86,7 +86,7 @@ def test_profile_missing_fields():
 
 def test_fallback_outline_contains_expected_sections():
     tender = make_tender()
-    plans = agents._fallback_outline(tender, 1200)
+    plans = workflow._fallback_outline(tender, 1200)
     titles = [p.title for p in plans]
     assert "施工组织设计" in titles
     assert "投标函" in titles
@@ -106,7 +106,7 @@ def test_plan_sections_falls_back_when_planner_fails():
 def test_normalize_outline_adds_missing_format_item():
     tender = make_tender(bid_format_items=[{"title": "投标函"}, {"title": "授权委托书"}])
     plans = [SectionPlan(id="section_1", title="投标函", order=1)]
-    result = agents._normalize_outline(plans, tender, max_sections=0)
+    result = workflow._normalize_outline(plans, tender, max_sections=0)
     titles = [p.title for p in result]
     assert "授权委托书" in titles
 
@@ -114,7 +114,7 @@ def test_normalize_outline_adds_missing_format_item():
 def test_normalize_outline_maps_scoring_to_title():
     tender = make_tender()
     plans = [SectionPlan(id="section_1", title="施工组织设计", order=1)]
-    result = agents._normalize_outline(plans, tender, max_sections=0)
+    result = workflow._normalize_outline(plans, tender, max_sections=0)
     construction = next(p for p in result if "施工组织设计" in p.title)
     assert "施工组织设计" in construction.scoring_factors
 
@@ -125,7 +125,7 @@ def test_order_and_limit_keeps_generate_first():
         SectionPlan(id="b", title="技术章", order=2, strategy="generate"),
         SectionPlan(id="c", title="报价章", order=3, strategy="placeholder"),
     ]
-    result = agents._order_and_limit(plans, max_sections=2)
+    result = workflow._order_and_limit(plans, max_sections=2)
     # generate 章节优先保留，最终按 order 重排：占位章(1)、技术章(2)，报价章被截断
     assert [p.title for p in result] == ["占位章", "技术章"]
     assert result[0].order == 1
@@ -134,10 +134,10 @@ def test_order_and_limit_keeps_generate_first():
 
 # ---- A19 章节写作循环 ----
 
-def test_section_agent_placeholder_no_model_call():
+def test_run_section_workflow_placeholder_no_model_call():
     plan = SectionPlan(id="s1", title="投标函", order=1, strategy="placeholder")
     caller = ScriptCaller([])
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), [], min_score=75, max_revisions=1, caller=caller
     )
     assert draft.markdown == "【待填写：投标函】\n"
@@ -145,7 +145,7 @@ def test_section_agent_placeholder_no_model_call():
     assert caller.calls == []
 
 
-def test_section_agent_no_revision_when_score_ok():
+def test_run_section_workflow_no_revision_when_score_ok():
     plan = SectionPlan(id="s1", title="施工组织设计", order=1, strategy="generate")
     caller = ScriptCaller(
         [
@@ -153,7 +153,7 @@ def test_section_agent_no_revision_when_score_ok():
             (True, '{"score": 80, "issues": [], "suggestions": []}'),
         ]
     )
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), [], min_score=75, max_revisions=1, caller=caller
     )
     assert draft.markdown == "这是正文"
@@ -161,7 +161,7 @@ def test_section_agent_no_revision_when_score_ok():
     assert draft.score_after == 80
 
 
-def test_section_agent_revises_and_adopts():
+def test_run_section_workflow_revises_and_adopts():
     plan = SectionPlan(id="s1", title="施工组织设计", order=1, strategy="generate")
     caller = ScriptCaller(
         [
@@ -171,7 +171,7 @@ def test_section_agent_revises_and_adopts():
             (True, '{"score": 85, "issues": [], "suggestions": []}'),
         ]
     )
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), [], min_score=75, max_revisions=1, caller=caller
     )
     assert draft.markdown == "修订稿"
@@ -179,7 +179,7 @@ def test_section_agent_revises_and_adopts():
     assert draft.score_after == 85
 
 
-def test_section_agent_keeps_best_when_revision_worse():
+def test_run_section_workflow_keeps_best_when_revision_worse():
     plan = SectionPlan(id="s1", title="施工组织设计", order=1, strategy="generate")
     caller = ScriptCaller(
         [
@@ -189,7 +189,7 @@ def test_section_agent_keeps_best_when_revision_worse():
             (True, '{"score": 40, "issues": [], "suggestions": []}'),
         ]
     )
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), [], min_score=75, max_revisions=1, caller=caller
     )
     assert draft.markdown == "初稿"
@@ -197,7 +197,7 @@ def test_section_agent_keeps_best_when_revision_worse():
     assert draft.score_after == 60
 
 
-def test_section_agent_review_failure_returns_zero():
+def test_run_section_workflow_review_failure_returns_zero():
     plan = SectionPlan(id="s1", title="施工组织设计", order=1, strategy="generate")
     caller = ScriptCaller(
         [
@@ -205,7 +205,7 @@ def test_section_agent_review_failure_returns_zero():
             (True, "不是 JSON"),
         ]
     )
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), [], min_score=75, max_revisions=0, caller=caller
     )
     assert draft.score_after == 0
@@ -318,7 +318,7 @@ def _retrieved(doc_id: str = "0123456789abcdef") -> list[dict]:
     ]
 
 
-def test_section_agent_attaches_rule_check_clean():
+def test_run_section_workflow_attaches_rule_check_clean():
     plan = SectionPlan(id="s1", title="施工组织设计", order=1, strategy="generate")
     caller = ScriptCaller(
         [
@@ -326,7 +326,7 @@ def test_section_agent_attaches_rule_check_clean():
             (True, '{"score": 80, "issues": [], "suggestions": []}'),
         ]
     )
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), _retrieved(),
         min_score=75, max_revisions=0, caller=caller,
     )
@@ -339,7 +339,7 @@ def test_section_agent_attaches_rule_check_clean():
     assert draft.to_dict()["rule_check"]["passed"] is True
 
 
-def test_section_agent_flags_citation_violation():
+def test_run_section_workflow_flags_citation_violation():
     plan = SectionPlan(id="s1", title="施工组织设计", order=1, strategy="generate")
     caller = ScriptCaller(
         [
@@ -347,7 +347,7 @@ def test_section_agent_flags_citation_violation():
             (True, '{"score": 90, "issues": [], "suggestions": []}'),
         ]
     )
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), _retrieved(),
         min_score=75, max_revisions=0, caller=caller,
     )
@@ -358,9 +358,9 @@ def test_section_agent_flags_citation_violation():
     assert draft.score_after == 90
 
 
-def test_section_agent_placeholder_branch_also_checked():
+def test_run_section_workflow_placeholder_branch_also_checked():
     plan = SectionPlan(id="s2", title="投标报价", order=2, strategy="placeholder")
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, make_tender(), BidderProfile(), [],
         min_score=75, max_revisions=1, caller=ScriptCaller([]),
     )
@@ -572,7 +572,7 @@ def test_reviser_receives_full_context_and_respects_cap():
         ]
     )
     profile = BidderProfile(company_name="上下文测试公司")
-    draft = section_agent(
+    draft = run_section_workflow(
         _revision_plan(), make_tender(project_name="上下文测试项目"), profile,
         _revision_retrieved(),
         min_score=75, max_revisions=2, caller=caller,
@@ -602,7 +602,7 @@ def test_max_revisions_zero_skips_reviser():
     caller = _RecordingCaller(
         [(False, "初稿"), (True, '{"score": 50, "issues": ["差"], "suggestions": []}')]
     )
-    draft = section_agent(
+    draft = run_section_workflow(
         _revision_plan(), make_tender(), BidderProfile(), _revision_retrieved(),
         min_score=75, max_revisions=0, caller=caller,
     )
@@ -634,12 +634,12 @@ def _high_score_caller(body: str) -> ScriptCaller:
     )
 
 
-def test_section_agent_flags_fact_mismatch_with_ledger():
+def test_run_section_workflow_flags_fact_mismatch_with_ledger():
     tender = _duration_tender()
     ledger = build_fact_ledger(tender)
     plan = SectionPlan(id="section_1", title="施工组织设计", order=1, strategy="generate")
 
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, tender, BidderProfile(), [],
         min_score=75, max_revisions=1,
         caller=_high_score_caller("本章承诺工期 200 日历天完工。"),
@@ -651,11 +651,11 @@ def test_section_agent_flags_fact_mismatch_with_ledger():
     assert draft.rule_check.passed is False
 
 
-def test_section_agent_without_ledger_keeps_legacy_behavior():
+def test_run_section_workflow_without_ledger_keeps_legacy_behavior():
     tender = _duration_tender()
     plan = SectionPlan(id="section_1", title="施工组织设计", order=1, strategy="generate")
 
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, tender, BidderProfile(), [],
         min_score=75, max_revisions=1,
         caller=_high_score_caller("本章承诺工期 200 日历天完工。"),
@@ -684,7 +684,7 @@ def test_build_report_fact_check_summary_aggregates():
     tender = _duration_tender()
     ledger = build_fact_ledger(tender)
     plan = SectionPlan(id="section_1", title="施工组织设计", order=1, strategy="generate")
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, tender, BidderProfile(), [],
         min_score=75, max_revisions=1,
         caller=_high_score_caller("工期 200 日历天。"),
@@ -707,7 +707,7 @@ def test_build_report_fact_check_summary_aggregates():
 def test_build_report_without_ledger_has_empty_summary():
     tender = make_tender()
     plan = SectionPlan(id="section_1", title="投标函", order=1, strategy="placeholder")
-    draft = section_agent(
+    draft = run_section_workflow(
         plan, tender, BidderProfile(), [],
         min_score=75, max_revisions=0, caller=ScriptCaller([]),
     )

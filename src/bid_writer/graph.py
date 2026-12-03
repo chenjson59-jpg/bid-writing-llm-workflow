@@ -1,6 +1,6 @@
 """投标编写编排（planner → 章节扇出 → 汇总）。
 
-按章节并发执行 `section_agent`，线程池大小取 `settings.bid_writer_max_concurrency`。
+按章节并发执行 `run_section_workflow`，线程池大小取 `settings.bid_writer_max_concurrency`。
 检索在扇出前串行完成（共享检索器自带互斥锁），占位章节跳过检索。
 
 进度回调（T-032）：`report` 为可选注入，None 时归一化到模块级 `_NOOP_REPORT`，
@@ -13,13 +13,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from src.bid_writer.agents import ModelCaller, section_agent
 from src.bid_writer.schema import (
     STRATEGY_PLACEHOLDER,
     SectionDraft,
     SectionPlan,
     WriteOptions,
 )
+from src.bid_writer.workflow import ModelCaller, run_section_workflow
 
 Retriever = Callable[[str, int], list[dict[str, Any]]]
 ProgressReport = Callable[[str], None]
@@ -47,7 +47,7 @@ def run_write_pipeline(
 ) -> list[SectionDraft]:
     """对每个章节并发执行写作循环，返回按 `order` 排序的草稿列表。
 
-    schema 透传给 section_agent；report 非空时在主线程聚合发送
+    schema 透传给 run_section_workflow；report 非空时在主线程聚合发送
     「章节检索」与「章节完成 i/N（含 R 次修订）」进度消息。
     """
     report = report or _NOOP_REPORT
@@ -68,7 +68,7 @@ def run_write_pipeline(
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
             pool.submit(
-                section_agent,
+                run_section_workflow,
                 plan,
                 tender,
                 profile,

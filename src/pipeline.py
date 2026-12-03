@@ -328,7 +328,6 @@ def run_bid_writer(
     from dataclasses import asdict
     from datetime import datetime
 
-    from src.bid_writer.agents import default_caller, plan_sections
     from src.bid_writer.assembly import assemble_markdown, build_report
     from src.bid_writer.docx_export import markdown_to_docx
     from src.bid_writer.facts import build_fact_ledger
@@ -336,6 +335,7 @@ def run_bid_writer(
     from src.bid_writer.profile_schema import infer_profile_schema
     from src.bid_writer.schema import PROFILE_FIELD_LABELS, BidderProfile, WriteOptions
     from src.bid_writer.usage import default_meter
+    from src.bid_writer.workflow import default_caller, plan_sections
     from src.vectorstore.ingest import collection_name
     from src.vectorstore.retrieval import ChromaRetriever
 

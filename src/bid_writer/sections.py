@@ -341,8 +341,8 @@ def rewrite_sections(
         raise BidWriteError("所选章节均已锁定，无法重写")
     skipped = len(targets) - len(runnable)
 
-    from src.bid_writer.agents import default_caller, section_agent
     from src.bid_writer.usage import default_meter
+    from src.bid_writer.workflow import default_caller, run_section_workflow
 
     tender = load_extraction(str(report_data.get("doc_id") or ""))
     ledger = build_fact_ledger(tender)
@@ -354,7 +354,7 @@ def rewrite_sections(
 
     for entry in runnable:
         plan = SectionPlan(**entry["plan"])
-        draft = section_agent(
+        draft = run_section_workflow(
             plan,
             tender,
             profile,

@@ -12,7 +12,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from src.bid_writer.agents import default_caller, section_agent
 from src.bid_writer.assembly import assemble_markdown, build_report
 from src.bid_writer.docx_export import markdown_to_docx
 from src.bid_writer.facts import build_fact_ledger
@@ -25,6 +24,7 @@ from src.bid_writer.schema import (
     WriteOptions,
 )
 from src.bid_writer.usage import default_meter
+from src.bid_writer.workflow import default_caller, run_section_workflow
 from src.errors import BidWriteError
 from src.pipeline import BIDS_DIR, load_extraction
 
@@ -164,7 +164,7 @@ def run_supplement(bid_id: str, *, caller=None, options: dict | None = None):
             requirements=str(factor.get("source_quote") or f"补充说明{name}"),
             retrieval_query=f"{name} {factor.get('category') or ''}".strip(),
         )
-        draft = section_agent(
+        draft = run_section_workflow(
             plan,
             tender,
             profile,
