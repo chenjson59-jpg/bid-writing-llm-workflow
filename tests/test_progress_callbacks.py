@@ -498,3 +498,24 @@ def test_run_parse_task_skips_optional_stage_messages(monkeypatch):
     assert messages == ["解析文档（3 页）"]
     assert result["extraction"] is None
     assert result["ingest"] is None
+
+# ---- T-051：产物机器时间戳 UTC 与封面本地日期 ----
+
+
+def test_run_bid_writer_utc_machine_timestamps_and_local_cover_date(bid_workspace):
+    from src.pipeline import run_bid_writer
+
+    report = run_bid_writer(
+        bid_workspace,
+        profile={"company_name": "测试公司"},
+        options={},
+    )
+    out = Path(report.output_dir)
+    facts = json.loads((out / "facts.json").read_text(encoding="utf-8"))
+    report_json = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    # 机器可读时间戳带 UTC 后缀（D-A）
+    assert facts["generated_at"].endswith("+00:00")
+    assert report_json["generated_at"].endswith("+00:00")
+    # 人类可读封面日期保持本地中文格式（D-B）
+    markdown = (out / "bid.md").read_text(encoding="utf-8")
+    assert "年" in markdown and "月" in markdown and "日" in markdown

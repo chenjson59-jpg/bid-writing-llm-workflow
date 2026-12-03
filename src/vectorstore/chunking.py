@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from src.parsing.models import ParsedDocument
@@ -133,7 +133,7 @@ def _make_metadata(
             "page_hint": page_hint,
             "char_count": len(body),
             "content_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()[:16],
-            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }
     )
     return meta

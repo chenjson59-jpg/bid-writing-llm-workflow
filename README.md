@@ -120,7 +120,7 @@ upload/
     extraction.json          # 结构化抽取结果
     raw/                     # MinerU 分片与解压原件（调试溯源）
   images/<doc_id>/           # 抽取的图片
-  bids/<doc_id>-<时间>/       # 生成的投标产物（见下文「产物」）
+  bids/<doc_id>-<时间>/       # 生成的投标产物（同秒冲突追加 -序号 后缀；见下文「产物」）
 chroma_db/                   # 本地向量库
 ```
 
@@ -301,7 +301,7 @@ curl -X POST "http://127.0.0.1:8001/api/bids/<bid_id>/supplement"
 
 - profile 非法、参数越界或 `doc_id` 格式错误 → **422**。
 - 队列深度达到 `API_MAX_PENDING_JOBS` → **429**；Redis 不可用 → **503**。
-- 输出目录由服务端生成（`upload/bids/<doc_id>-<时间>/`），不接受客户端指定。
+- 输出目录由服务端生成（`upload/bids/<doc_id>-<时间>/`），不接受客户端指定；同一秒重复任务自动追加 `-2`、`-3` 后缀，不覆盖既有产物。
 - 与解析任务共用 worker；新增任务后需**重启 worker** 才会注册 `bidding.write_bid`。
 
 上传限制：仅 PDF（校验 `%PDF-` 魔数）、默认 200 MB；文件名会净化，落盘为

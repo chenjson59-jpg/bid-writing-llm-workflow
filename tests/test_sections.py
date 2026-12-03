@@ -484,3 +484,26 @@ def test_fill_placeholders_derives_legacy_artifact(env):
     assert (env / "sections" / "02-section_2.md").is_file()
     assert result["remaining_placeholder_count"] == 0
     assert _MARKER_PRICE not in bid_md.read_text(encoding="utf-8")
+
+# ---- T-051：重建产物时间戳 UTC（旧产物 naive 兼容保留）----
+
+
+def test_rebuild_artifact_updated_at_utc(env):
+    report = sections.rebuild_artifact(env)
+    assert report.updated_at.endswith("+00:00")
+
+
+def test_rebuild_artifact_generated_at_utc_when_legacy_value_missing(env):
+    report_path = env / "report.json"
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+    del data["generated_at"]
+    report_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    report = sections.rebuild_artifact(env)
+    assert report.generated_at.endswith("+00:00")
+
+
+def test_rebuild_artifact_keeps_legacy_naive_generated_at(env):
+    report = sections.rebuild_artifact(env)
+    # D-D：旧产物的 naive generated_at 原样回填，不做迁移
+    assert report.generated_at == "2026-01-01T00:00:00"

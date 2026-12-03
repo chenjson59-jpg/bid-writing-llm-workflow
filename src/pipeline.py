@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pymupdf
@@ -309,6 +310,24 @@ def load_extraction(doc_id: str) -> TenderDocument:
     return TenderDocument(**{k: v for k, v in data.items()})
 
 
+def next_bid_output_dir(bids_dir: Path, doc_id: str, now: datetime) -> Path:
+    """返回不与既有产物碰撞的标书输出目录（T-051）。
+
+    基名格式为 <doc_id>-%Y%m%d-%H%M%S；同秒重复任务时追加 -2、-3 …… 后缀，
+    避免后写任务静默覆盖前一份产物。仅探测并返回路径，不创建目录，
+    mkdir(parents=True, exist_ok=True) 语义仍由调用方保留。
+    """
+    base = bids_dir / f"{doc_id}-{now.strftime('%Y%m%d-%H%M%S')}"
+    if not base.exists():
+        return base
+    seq = 2
+    while True:
+        candidate = bids_dir / f"{base.name}-{seq}"
+        if not candidate.exists():
+            return candidate
+        seq += 1
+
+
 def run_bid_writer(
     doc_id: str,
     *,
@@ -326,7 +345,6 @@ def run_bid_writer(
     # 函数下方局部 BidReport 变量也叫 report，进度回调先别名避免遮蔽
     progress = report or _NOOP_REPORT
     from dataclasses import asdict
-    from datetime import datetime
 
     from src.bid_writer.assembly import assemble_markdown, build_report
     from src.bid_writer.docx_export import markdown_to_docx
@@ -380,6 +398,7 @@ def run_bid_writer(
     )
 
     now = datetime.now()
+    now_utc = datetime.now(UTC)
     stage("合并与导出")
     progress("汇总标书")
     markdown = assemble_markdown(
@@ -390,13 +409,13 @@ def run_bid_writer(
     )
     report = build_report(
         doc_id, tender.project_name, profile_obj.company_name, drafts,
-        tender, profile_obj, now,
+        tender, profile_obj, now_utc,
         schema=schema,
         retrieval_degraded=retriever.degraded,
         ledger=ledger,
     )
 
-    output_dir = BIDS_DIR / f"{doc_id}-{now.strftime('%Y%m%d-%H%M%S')}"
+    output_dir = next_bid_output_dir(BIDS_DIR, doc_id, now)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     markdown_path = output_dir / "bid.md"
@@ -410,7 +429,7 @@ def run_bid_writer(
     # 全局事实表落盘（T-029）：临时文件 + 原子替换，供人工审阅与后续版本复用
     facts_payload = {
         "version": 1,
-        "generated_at": now.isoformat(timespec="seconds"),
+        "generated_at": now_utc.isoformat(timespec="seconds"),
         **ledger.to_dict(),
     }
     facts_path = output_dir / "facts.json"

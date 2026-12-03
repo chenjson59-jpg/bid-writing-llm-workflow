@@ -78,6 +78,8 @@ def test_chunk_by_sections_metadata():
     assert chunks[0].metadata["page_hint"] == "1"
     assert chunks[0].metadata["doc_id"] == "abc"
     assert len(chunks[0].metadata["content_sha256"]) == 16
+    # T-051：chunk 元数据 created_at 统一 UTC
+    assert chunks[0].metadata["created_at"].endswith("+00:00")
     assert "【测试项目】" in chunks[0].text
     assert "项目概况说明" in chunks[0].body
 

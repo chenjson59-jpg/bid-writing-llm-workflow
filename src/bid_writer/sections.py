@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -236,19 +236,20 @@ def rebuild_artifact(
     company = str(report_data.get("bidder") or "")
     profile = BidderProfile(company_name=company)
     now = datetime.now()
+    now_utc = datetime.now(UTC)
 
     markdown = assemble_markdown(
         tender.project_name, company, drafts, now.strftime("%Y年%m月%d日")
     )
     ledger = build_fact_ledger(tender)
     report = build_report(
-        doc_id, tender.project_name, company, drafts, tender, profile, now,
+        doc_id, tender.project_name, company, drafts, tender, profile, now_utc,
         ledger=ledger,
     )
 
     # 保留首次生成信息与本次运行无关的字段
     report.generated_at = str(report_data.get("generated_at") or report.generated_at)
-    report.updated_at = now.isoformat(timespec="seconds")
+    report.updated_at = now_utc.isoformat(timespec="seconds")
     report.missing_profile_fields = list(report_data.get("missing_profile_fields") or [])
     report.supplement_of = str(report_data.get("supplement_of") or "")
     # T-017：重建不产生新检索器，降级标志从旧报告粘性保留，避免信号在编辑/重写后丢失

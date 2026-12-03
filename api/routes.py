@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
 from fastapi import Path as PathParam
 
 from api import dispatch
@@ -54,7 +54,7 @@ _VERSION = "0.1.0"  # 与 pyproject.toml 保持同步
 _PDF_HEADER = b"%PDF"
 _UPLOAD_CHUNK_SIZE = 1024 * 1024  # 流式落盘块大小 1 MiB，内存占用与文件大小解耦
 _INCOMING = FILES_DIR / ".incoming"
-_BID_ID_PATTERN = r"^[0-9a-f]{16}-\d{8}-\d{6}$"
+_BID_ID_PATTERN = r"^[0-9a-f]{16}-\d{8}-\d{6}(-\d+)?$"
 
 
 def _bid_dir_or_404(bid_id: str) -> Path:
@@ -286,7 +286,7 @@ def create_bid(body: BidCreate) -> BidAccepted:
 
 @router.post("/bids/{bid_id}/supplement", response_model=BidAccepted, status_code=202)
 def supplement_bid(
-    bid_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}-\d{8}-\d{6}$")],
+    bid_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}-\d{8}-\d{6}(-\d+)?$")],
 ) -> BidAccepted:
     """为未覆盖评分因素补写章节，生成新产物（不覆盖原产物）。"""
     from src.bid_writer.supplement import supplement_plan
@@ -317,7 +317,10 @@ def supplement_bid(
 
 
 @router.get("/tasks", response_model=list[TaskHistoryItem])
-async def list_task_history(limit: int = 100, offset: int = 0) -> list[TaskHistoryItem]:
+async def list_task_history(
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> list[TaskHistoryItem]:
     """任务历史：从数据库读，跨重启可查（尽力而为，库不可用返回空）。"""
     tasks = await list_tasks(limit=limit, offset=offset)
     # T-041：接口层剥离 options.profile 高敏快照；retry 用的 get_task 不经此路径
@@ -387,7 +390,7 @@ def delete_document(
 
 @router.delete("/bids/{bid_id}")
 def delete_bid(
-    bid_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}-\d{8}-\d{6}$")],
+    bid_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}-\d{8}-\d{6}(-\d+)?$")],
 ) -> dict[str, bool]:
     """删除一整套标书产物（只删产物目录，不动原始招标文件）。"""
     target = (BIDS_DIR / bid_id).resolve()
