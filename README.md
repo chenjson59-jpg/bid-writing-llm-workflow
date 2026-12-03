@@ -1,4 +1,4 @@
-# 招标文件多智能体系统
+# 标书智能编写系统
 
 解析中文招标文件，抽取结构化要点并写入向量库，为后续多角色标书编写工作流提供输入底座。
 
@@ -6,12 +6,13 @@
 结构化抽取 → 向量入库，Planner / Writer / Reviewer / Reviser 固定角色协作的
 Plan-and-Execute 风格编写流程（标准库线程池章节级并发），以及 Electron + React 操作界面。HTTP 接口通过 Celery + Redis 异步执行，统一用 `GET /api/jobs/{job_id}` 轮询。
 
-> **关于「多智能体」的命名说明**：产品名沿用「多智能体系统」，但当前实现是
-> **多角色 LLM 工作流（Plan-and-Execute 风格）**——Planner / Writer / Reviewer / Reviser
-> 是职责固定的函数节点，按预定义流程协作，章节级并发由标准库 `ThreadPoolExecutor` 扇出，
-> 不存在运行时自主选择工具或决定下一步的自主 Agent。这样命名与实现严格对应，避免概念夸大；
-> 术语界定见 `AGENTS.md` 第 1 节，选型与修订过程见 `docs/tech-decisions.md` 的 ADR-004。
-> 若未来出现条件分支、人工中断恢复等复杂编排需求，再评估 LangGraph 等图编排框架。
+> **术语说明（T-053 命名统一）**：本系统是**多角色 LLM 工作流（Plan-and-Execute 风格）**，
+> 不是自主多 Agent 系统——Planner / Writer / Reviewer / Reviser 是职责固定的函数节点，
+> 按预定义流程协作，章节级并发由标准库 `ThreadPoolExecutor` 扇出，不存在运行时自主选择
+> 工具或决定下一步的自主 Agent，也未接入 LangGraph。产品名、代码符号（`src/bid_writer/workflow.py`、
+> `run_section_workflow`）与仓库名均按此口径命名；术语界定见 `AGENTS.md` 第 1 节，
+> 选型决策见 `docs/tech-decisions.md` 的 ADR-004。若未来出现条件分支、人工中断恢复等
+> 复杂编排需求，再评估 LangGraph 等图编排框架。
 
 ## 文档导航
 
@@ -21,7 +22,8 @@ Plan-and-Execute 风格编写流程（标准库线程池章节级并发），以
 | [`docs/tech-decisions.md`](docs/tech-decisions.md) | 技术选型对比、架构决策记录（ADR）、技术栈与版本快照 |
 | [`docs/api-contract.md`](docs/api-contract.md) | 接口规范、任务状态、数据规范、配置、安全与故障排查 |
 | [`docs/algorithms.md`](docs/algorithms.md) | 解析/抽取/检索/编写核心算法、投标编写代码精读 |
-| [`docs/code-guide.md`](docs/code-guide.md) | 代码阅读路径与提交前验证门禁 |
+| [`docs/code-guide.md`](docs/code-guide.md) | 代码地图、核心调用链、分目标阅读路径与验证门禁 |
+| [`docs/core-code-walkthrough.md`](docs/core-code-walkthrough.md) | 核心代码精读：关键函数、精简代码片段、数据转换与状态流 |
 | [`docs/deployment.md`](docs/deployment.md) | 单机服务器部署：Redis 容器 compose、tmux 双进程、验证与排障 |
 | [`docs/containerization-feasibility.md`](docs/containerization-feasibility.md) | 二期预研：应用容器化可行性（双进程拆分、Chroma 卷、CI 成本），非当前能力 |
 | [`AGENTS.md`](AGENTS.md) | 工程协作规范、LLM/RAG 约束与完成定义 |

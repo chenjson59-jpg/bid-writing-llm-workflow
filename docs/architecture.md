@@ -1,7 +1,7 @@
 # 架构说明：需求、模块、组件与开发流程
 
 > 本文件由原《需求文档》《模块划分与数据流》《组件工作机制》《开发流程》于 2026-11-06 归并而成。
-> 产品名「招标文件多智能体系统」与实现形态（多角色 LLM 工作流，非自主多 Agent）的术语界定见根目录 `../AGENTS.md` 第 1 节。
+> 产品名「标书智能编写系统」与实现形态（多角色 LLM 工作流，非自主多 Agent）的术语界定见根目录 `../AGENTS.md` 第 1 节。
 
 ## 目录
 
@@ -43,7 +43,7 @@
 | Electron 桌面端 | 桌面应用加载同一套前端 | 打开本地 Word、定位产物目录（经 IPC 白名单） |
 | PC 浏览器 Web 端 | 前后端分离，浏览器访问 | 无桌面能力，以预览/下载替代打开/定位 |
 
-两形态共享同一后端接口与 Agent 业务逻辑，仅前端运行载体与桌面能力不同。
+两形态共享同一后端接口与编写业务逻辑，仅前端运行载体与桌面能力不同。
 
 ---
 
@@ -170,7 +170,7 @@
 | 编号 | 需求 | 验收要点 |
 |---|---|---|
 | FR-FORM-01 | 双运行形态交付 | 同一套前端同时以 Electron 桌面端与 PC 浏览器 Web 端两种形态交付 |
-| FR-FORM-02 | 前后端分离 | Agent 业务全在后端，前端只做交互；`/api` 接口供两端共用 |
+| FR-FORM-02 | 前后端分离 | 编写业务全在后端，前端只做交互；`/api` 接口供两端共用 |
 | FR-DESK-01 | 打开 Word / 定位产物目录 | 桌面端经预加载桥 + 路径白名单，仅限 `upload/` 内 |
 | FR-DESK-02 | Web 端能力降级 | 浏览器环境隐藏桌面专属按钮，以预览/下载替代打开/定位 |
 
@@ -1558,7 +1558,7 @@ flowchart TB
 sequenceDiagram
   autonumber
   box rgb(237, 233, 254) 编写编排
-    participant SA as 章节 Agent
+    participant SA as 章节工作流
   end
   box rgb(224, 242, 254) 检索
     participant R as 检索器
@@ -2204,7 +2204,7 @@ sequenceDiagram
 | 文档解析 | `src/parsing/` | 书签、分片、云端/本地解析、合并、产物 |
 | 结构化抽取 | `src/extraction/` | 单元切分、提示词、Schema、合并、核对、缓存 |
 | 检索索引 | `src/vectorstore/` | 分块、嵌入、幂等入库、检索 |
-| 编写编排 | `src/bid_writer/graph.py`、`agents.py` | 策划、扇出、写作、评审、修订、汇总 |
+| 编写编排 | `src/bid_writer/graph.py`、`workflow.py` | 策划、扇出、写作、评审、修订、汇总 |
 | 覆盖报告 | `src/bid_writer/assembly.py` | 格式/评分覆盖、占位符、摘要 |
 | Word 导出 | `src/bid_writer/docx_export.py` | Markdown 转 Word |
 | 桌面桥 | `frontend/electron/main.cjs`、`preload.cjs` | IPC、路径白名单、打开文件/定位 |

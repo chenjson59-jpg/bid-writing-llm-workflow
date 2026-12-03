@@ -83,7 +83,7 @@
 
 **取舍**：解析/编写耗时数分钟，必须从请求中剥离；Celery 生态最成熟，配 `local` 兜底兼顾测试。
 
-#### 2.5 Agent 编排
+#### 2.5 编排方式选型（线程池工作流 vs Agent 框架）
 
 | 方案 | 优点 | 缺点 | 结论 |
 |---|---|---|---|
@@ -281,7 +281,7 @@
 #### ADR-002：采用 FastAPI + 前后端分离
 
 - **状态**：已接受
-- **背景**：Agent 业务逻辑全部在后端，Web 只做交互；需要异步接口与自动文档。
+- **背景**：编写业务逻辑全部在后端，Web 只做交互；需要异步接口与自动文档。
 - **决策**：FastAPI + Pydantic，接口以 `/api` 前缀、无鉴权、默认仅本机监听。
 - **备选**：Flask；Django + DRF。
 - **后果**：前端通过 Vite 代理访问；打包后回退本机地址。
@@ -594,7 +594,7 @@ Python 依赖全部安装在项目 `.venv` 中；`uv run` 会自动使用该环�
 
 关键用法：
 
-- `run_write_pipeline` 先串行完成各章检索（共享检索器加锁），再按章节计划扇出 `section_agent`；
+- `run_write_pipeline` 先串行完成各章检索（共享检索器加锁），再按章节计划扇出 `run_section_workflow`；
 - `ThreadPoolExecutor` + `as_completed` 收集结果，并发度取 `BID_WRITER_MAX_CONCURRENCY`；
 - 结果按 `plan.order` 重排，保证章节顺序确定；
 - 每个章节内部执行「检索 → 写作 → 评审 → 修订」，修订次数有上限（0–3），
@@ -624,7 +624,7 @@ Python 依赖全部安装在项目 `.venv` 中；`uv run` 会自动使用该环�
 使用位置：
 
 - `src/extraction/extractor.py`：`DeepSeekModelCaller` 统一客户端与结构化抽取；
-- `src/bid_writer/agents.py`：策划、写作、评审、修订。
+- `src/bid_writer/workflow.py`：策划、写作、评审、修订。
 
 注意事项：
 

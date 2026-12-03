@@ -33,10 +33,10 @@
    `api/dispatch.py`。
 3. 调用链：`run_bid_task → run_bid_writer`（内部 `plan_sections →
    run_write_pipeline[串行检索 + ThreadPoolExecutor 章节扇出 + as_completed] →
-   assemble_markdown/build_report → 落盘 → markdown_to_docx`）。`section_agent`
-   （`src/bid_writer/agents.py`）是单章写作—评审—修订循环，当前无 report 参数。
+   assemble_markdown/build_report → 落盘 → markdown_to_docx`）。`run_section_workflow`
+   （`src/bid_writer/workflow.py`）是单章写作—评审—修订循环，当前无 report 参数。
 4. `run_supplement`（`src/bid_writer/supplement.py`）与 `rewrite_sections`
-   （`src/bid_writer/sections.py`）均在各自的串行 for 循环中直接调用 `section_agent`，
+   （`src/bid_writer/sections.py`）均在各自的串行 for 循环中直接调用 `run_section_workflow`，
    **不复用** `run_write_pipeline`，本期不接入细粒度回调（见第 8 节遗留结论）。
 5. `run_bid_writer` 内的 `stage("规划章节") / stage("章节写作") / stage("合并与导出")`
    是 observability 轨迹打点，`tests/test_observability.py` 对这三个阶段名有精确断言，
@@ -113,7 +113,7 @@ Celery 入口同样先建立 reporter，故运行态可见性不受影响。
 2. 两个模块各定义模块级 no-op 常量（如 `_NOOP_REPORT`），函数入口统一
    `report = report or _NOOP_REPORT`。不使用内联 lambda：模块常量可被测试引用比较、
    避免每个调用点新建闭包，也规避默认参数可调用对象的 ruff 告警类别。
-3. `section_agent` 不增加 report 参数：修订次数可从返回的 `SectionDraft.revisions`
+3. `run_section_workflow` 不增加 report 参数：修订次数可从返回的 `SectionDraft.revisions`
    在主线程读取，worker 线程零打点即可满足需求，侵入面最小。
 4. `report=None`（含完全不传）路径除回调为空操作外，不引入任何新的条件分支、不改变
    返回值、落盘产物、模型调用次数与异常传播。eval 两个 runner 与 `src/cli/write.py`
@@ -126,7 +126,7 @@ Celery 入口同样先建立 reporter，故运行态可见性不受影响。
 
 1. 章节并发模型不变：`ThreadPoolExecutor` + `as_completed`，worker 数仍取
    `settings.bid_writer_max_concurrency`（`max(1, …)`）。
-2. worker 线程执行的 `section_agent` 不接收、不调用任何 report；线程内零消息副作用。
+2. worker 线程执行的 `run_section_workflow` 不接收、不调用任何 report；线程内零消息副作用。
 3. 进度聚合只允许发生在提交方主线程的 `as_completed` 消费循环：维护本地整数计数器
    `completed`，每消费一个 future 递增一次并发送一条 `章节完成 completed/N`。计数器为
    单线程变量，无共享写入、无锁即线程安全；future 实际完成顺序任意，但消息顺序恒为
@@ -170,7 +170,7 @@ Celery 入口同样先建立 reporter，故运行态可见性不受影响。
 ## 8. supplement / rewrite 范围结论（遗留）
 
 复核确认 `run_supplement` 与 `rewrite_sections` 不复用 `run_write_pipeline`，而是各自
-串行直接调用 `section_agent`。本期范围限定为 bid 主链路与 parse 链路，不对这两个函数
+串行直接调用 `run_section_workflow`。本期范围限定为 bid 主链路与 parse 链路，不对这两个函数
 追加回调参数，理由：
 
 1. 二者是独立任务种类（`supplement` / `rewrite`），各自的任务包装
@@ -228,5 +228,5 @@ Celery 入口同样先建立 reporter，故运行态可见性不受影响。
 - 任何 `frontend/` 文件改动、HTTP 路由 / 请求响应 Schema / JobView 结构 / 数据库变更；
 - `run_supplement` / `rewrite_sections` 及对应任务种类的细粒度进度补点（第 8 节遗留）；
 - `ProgressReporter` 节流窗口、50 条快照、sink 异常策略的调整；
-- `section_agent` 内部过程消息、模型调用与检索实现本身的行为变化；
+- `run_section_workflow` 内部过程消息、模型调用与检索实现本身的行为变化；
 - 依赖增删、uv.lock 变更、真实 LLM/Embedding/MinerU/网络相关测试。
