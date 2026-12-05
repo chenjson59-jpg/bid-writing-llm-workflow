@@ -43,6 +43,22 @@ class RealCallerConfigError(RuntimeError):
     """真实模式前置配置不满足（如缺密钥），区别于运行期网络/模型错误。"""
 
 
+def parse_switch(env_name: str, raw: str) -> str:
+    """通用布尔环境开关解析：返回 MODE_REAL/MODE_OFFLINE，非法值抛 ValueError。
+
+    T-054 的 LLM 开关与 T-058 的检索开关共用同一套真值/假值口径。
+    """
+    value = str(raw).strip().lower()
+    if value in _TRUE_VALUES:
+        return MODE_REAL
+    if value in _FALSE_VALUES:
+        return MODE_OFFLINE
+    raise ValueError(
+        f"环境变量 {env_name} 取值非法：{value!r}；"
+        f"允许真值 {sorted(_TRUE_VALUES)} 或假值 {sorted(_FALSE_VALUES - {''})}（含空串）"
+    )
+
+
 def resolve_mode(
     *,
     real_flag: bool = False,
@@ -55,15 +71,7 @@ def resolve_mode(
     if real_flag:
         return MODE_REAL
     env = os.environ if env is None else env
-    raw = str(env.get(REAL_CALLER_ENV, "")).strip().lower()
-    if raw in _TRUE_VALUES:
-        return MODE_REAL
-    if raw in _FALSE_VALUES:
-        return MODE_OFFLINE
-    raise ValueError(
-        f"环境变量 {REAL_CALLER_ENV} 取值非法：{raw!r}；"
-        f"允许真值 {sorted(_TRUE_VALUES)} 或假值 {sorted(_FALSE_VALUES - {''})}（含空串）"
-    )
+    return parse_switch(REAL_CALLER_ENV, env.get(REAL_CALLER_ENV, ""))
 
 
 def ensure_real_configured() -> None:
