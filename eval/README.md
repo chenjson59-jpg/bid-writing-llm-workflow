@@ -249,11 +249,12 @@ micro 先汇总计数再算比率（按字段量加权）；macro 对各样本�
    两次序列化字节一致，全匹配退出码 0，任一臂失配退出码 1。
 
 
-## 9. 真实 caller 模式（T-054，手动评测，不进 CI）
+## 9. 真实 caller / 真实检索模式（T-054、T-058，手动评测，不进 CI）
 
 前述各节都是**离线冻结基线**：脚本夹具、零网络、精确匹配门禁。真实 LLM 输出非确定，
-不能做逐字段门禁，因此另设显式开关的真实 caller 模式，与离线模式共用同一 runner、
-同一套指标函数，只替换模型调用层。
+不能做逐字段门禁，因此另设显式开关的真实模式，与离线模式共用同一 runner、同一套
+指标函数，只替换模型调用层与检索层。T-054 接入真实 LLM caller，T-058 接入真实
+Embedding + 运行级隔离临时 Chroma，两个开关可自由组合。
 
 ### 9.1 启用方式与开关
 
@@ -262,15 +263,31 @@ micro 先汇总计数再算比率（按字段量加权）；macro 对各样本�
 uv run python -m eval.harness.runner --real
 uv run python -m eval.harness.writing_runner --real --out tmp_output/writing-real.json
 
+# T-058 真实检索（仅编写 runner；可单独使用或与 --real 组合）
+uv run python -m eval.harness.writing_runner --real-retrieval --out tmp_output/writing-rr.json
+uv run python -m eval.harness.writing_runner --real --real-retrieval  # 全真实链路
+
 # 或环境变量：真值 1/true/yes/on（大小写不敏感），假值 0/false/no/off/空串
-$env:EVAL_REAL_CALLER = "1"
-uv run python -m eval.harness.runner
+$env:EVAL_REAL_CALLER = "1"        # LLM 开关
+$env:EVAL_REAL_RETRIEVAL = "1"     # 检索开关（仅编写 runner 读取）
+uv run python -m eval.harness.writing_runner
 ```
 
+四种组合：
+
+| LLM | 检索 | 行为 |
+| --- | --- | --- |
+| 离线（默认） | 离线夹具（默认） | 冻结基线，精确匹配门禁 |
+| `--real` | 离线夹具（宽松降级） | T-054 真实 LLM 冒烟 |
+| 离线脚本 | `--real-retrieval` | 真实 Embedding/Chroma 的低成本管道冒烟，planner 守门仍开启 |
+| `--real` | `--real-retrieval` | 全真实 RAG 链路 |
+
 - 默认（无旗标、无环境变量）始终离线；CI 工作流不设置任何真实模式开关，并有测试
-  守护 `.github/workflows/ci.yml` 不得出现 `--real` / `EVAL_REAL_CALLER`；
-- 环境变量取值非法时启动即报错，避免拼写错误导致意外触网；
-- 密钥只从本地 `.env` / 环境变量经 `src.config.settings` 读取，真实模式不读取
+  守护 `.github/workflows/ci.yml` 不得出现 `--real` / `--real-retrieval` /
+  `EVAL_REAL_CALLER` / `EVAL_REAL_RETRIEVAL`；
+- 环境变量取值非法时启动即报错，避免拼写错误导致意外触网；抽取 runner 无检索环节，
+  不读取也不报错 `EVAL_REAL_RETRIEVAL`；
+- 密钥只从本地 `.env` / 环境变量经 `src.config.settings` 读取，真实 LLM 模式不读取
   `llm_fixtures.json` / `writing/fixtures.json` 的脚本输出。
 
 ### 9.2 语义与退出码
@@ -279,17 +296,25 @@ uv run python -m eval.harness.runner
   可计算；与冻结期望的差异作为**信息性 diff**（截断前 20 条）写入报告，不决定退出码，
   也不会回写任何 golden 文件；
 - 退出码：`0` 冒烟全通过；`1` 运行期失败（401/429/超时/非法 JSON 等，异常类型与
-  消息按样本落报告，不回退夹具、不跳过样本）；`2` 配置错误（缺 `DEEPSEEK_API_KEY`
-  或模式参数非法）；
-- 真实调用为**付费 HTTPS 请求**，只触达 DeepSeek 文本模型，不触达 Embedding、Chroma、
-  MinerU，不写 `upload/`、`chroma_db/`、`logs/`。
+  消息按样本落报告，不回退夹具、不跳过样本）；`2` 配置错误（缺 `DEEPSEEK_API_KEY` /
+  `EMBEDDING_API_KEY` 或模式参数非法）；
+- 真实调用为**付费 HTTPS 请求**：`--real` 触达 DeepSeek 文本模型，`--real-retrieval`
+  触达 Embedding API；两种模式都不触达 MinerU，不写 `upload/`、生产 `chroma_db/`、
+  `logs/`。
 
-### 9.3 编写链的检索边界
+### 9.3 编写链的两种检索模式
 
-真实模式只替换 LLM caller；检索仍使用样本内 `retrieval.json` 离线夹具。真实 planner
-生成的章节标题不固定，未命中夹具键时按检索降级处理（返回空列表、报告记录
-`retrieval_misses` 与 `retrieval_degraded=true`），不抛 `KeyError`。真实
-Embedding/Chroma 入库检索不在本模式范围内。
+- 夹具模式（默认或仅 `--real`）：使用样本内 `retrieval.json` 离线夹具。真实 planner
+  生成的章节标题不固定，未命中夹具键时按检索降级处理（返回空列表、报告记录
+  `retrieval_misses` 与 `retrieval_degraded=true`），不抛 `KeyError`。
+- 真实检索模式（`--real-retrieval`，T-058）：把样本 `tender.md` 经生产
+  `chunk_document → ingest_document` 入库到**运行目录下的隔离临时 Chroma**
+  （`<run_dir>/<sample>/chroma/`），复用生产 `ChromaRetriever` 并按 `doc_id` 过滤；
+  生产检索「失败静默降级为空列表」的语义在评测中由 `GuardedRetriever` 转为**显式
+  冒烟失败**，同时统计 `zero_hit_queries`。入库前校验 `meta.json` 与 writing 数据的
+  `doc_id` 一致，不一致直接失败。报告每臂含 `retrieval` 子对象（`mode/indexed_chunks/
+  degraded/zero_hit_queries/chroma_dir`），与夹具模式字段互不混用。临时库不会写入
+  生产 `chroma_db/`，也不自动删除，供人工复查后随 `tmp_output/` 清理。
 
 ### 9.4 产物位置
 
@@ -298,6 +323,7 @@ gitignore，同秒运行自动加 `-2/-3` 后缀）：
 
 - 抽取：`extraction_real_report.json` + 每样本 `<name>/extraction.actual.json`；
 - 编写：`writing_real_report.json` + 每样本每臂 `<name>/<arm>.metrics.json`（含真实
-  token 用量、A/B 差值、检索降级记录）；
+  token 用量、A/B 差值、检索降级或真实检索统计）；真实检索模式另在
+  `<name>/chroma/` 落隔离临时向量库；
 - `--out` 额外写一份报告副本到指定路径。报告信封 `kind` 分别为
   `extraction_real_eval` / `writing_real_eval`，`mode=real`，与离线信封版本独立。
