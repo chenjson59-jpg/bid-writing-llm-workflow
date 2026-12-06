@@ -505,7 +505,7 @@ def test_t069_normalize_pseudonym_budget():
 
 
 def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v6"
+    assert PROMPT_VERSION == "v7"  # T-073 再次 bump（v6→v7），当前版本在此锁定
     doc = ParsedDocument(
         doc_id="t070",
         doc_type="tender_file",
@@ -527,7 +527,7 @@ def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
         markdown="正文",
     )
     # 缓存标签携带新版本，旧提示词产物自然失效（A10/A13）
-    assert "|v6|" in _cache_tag(doc)
+    assert "|v7|" in _cache_tag(doc)
 
 
 def test_t070_prompt_requires_verbatim_continuous_quote():
@@ -545,3 +545,59 @@ def test_t070_prompt_score_table_leave_empty_without_summary_table():
     # 无独立评分汇总表时必须留空，禁止把 factors 重复镜像进 score_table
     assert "独立评分汇总表" in system
     assert "空数组 []" in system
+
+# ---- T-073 修复 07 回归：evaluation.factors 细粒度与 score_table 大类汇总边界（v7）----
+
+
+def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v7"
+    doc = ParsedDocument(
+        doc_id="t073",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t073.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t073").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v7，旧提示词产物自然失效（A10/A13）
+    assert "|v7|" in _cache_tag(doc)
+
+
+def test_t073_prompt_requires_fine_grained_evaluation_factors():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # 评分办法的最细粒度评分项必须逐条进 factors，大类汇总分不得替代其下细项
+    assert "最细粒度评分项" in system
+    assert "不得用大类汇总分替代" in system
+    # 表格型评标办法的每个评分行也是 factor，不得因表格呈现而漏抽
+    assert "每个评分行" in system
+
+
+def test_t073_prompt_keeps_detail_table_out_of_score_table():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # 评标办法逐项明细表是 factors 的数据来源，不得整表搬进 score_table
+    assert "明细表" in system
+    assert "不得整表搬进 score_table" in system
+    # score_table 仅承接独立于评分明细之外的大类评分汇总/分值换算表
+    assert "大类评分汇总" in system
+    assert "分值换算表" in system
+
+
+def test_t073_prompt_verbatim_contract_must_not_raise_granularity():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # 逐字契约只约束引用保真，不得据此合并、省略评分细项或抬高抽取粒度
+    assert "抬高抽取粒度" in system
+    # v6 既有逐字契约必须保留，不弱化
+    assert "连续子串" in system
+    assert "不得拼接不相邻单元格" in system

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 # 提示词版本：进入单元缓存标签 `{parser}|{PROMPT_VERSION}`（A10/缓存失效）。
 # v6（T-070）：强化 source_quote/thresholds 逐字连续子串契约、score_table 留白规则。
-PROMPT_VERSION = "v6"
+# v7（T-073）：划清 evaluation.factors 细粒度评分项与 score_table 大类汇总边界，
+# 修复表格型评标办法细项被误吸入 score_table、factors 退化为大类汇总的回归。
+PROMPT_VERSION = "v7"
 
 # 优先级从高到低；haystack 命中任一关键词即命中该重点（A10）。
 # 顺序关键：评标类优先于格式，避免「评分办法」落在 basic；
@@ -97,7 +99,7 @@ _SYSTEM_TEMPLATE = """你是一名招标文件结构化抽取助手。从给定�
                  "score": "分值（如 30 或 30分）",
                  "source_quote": "原文引用"}],
     "preliminary_review": ["初步评审/符合性审查项"],
-    "score_table": [{"factor": "评分项", "score": "分值", "comment": "说明"}]
+    "score_table": [{"factor": "大类评分汇总项（评标办法明细表的评分行入 factors，勿放此处）", "score": "大类分值", "comment": "一句话评审说明"}]
   },
   "qualification": {
     "items": [{"category": "资质/财务/业绩/信誉/信用/人员/团队/师资/案例/注册资金",
@@ -130,8 +132,12 @@ _SYSTEM_TEMPLATE = """你是一名招标文件结构化抽取助手。从给定�
 - 即使章节看似不属于某个重点，只要文中出现评分、资格、格式、合同、技术或服务要求，也必须抽取到对应字段，不得因「非重点」而留空；
 - qualification.items 按表格逐行抽取：每个审查因素/序号（如 1、1-1、1-2、2-1、2-2、3-1）单独一条，不得合并为少数几条；
 - bid_format.items 逐个格式/模板抽取：每个独立的文件模板或表格（封面、投标书、授权委托书、身份证明、开标一览表、分项报价表、偏离表、声明函、人员情况表、业绩一览表等）各一条，条目数应与原文格式数量一致；
-- score_table 仅在原文存在独立评分汇总表（表格同时含评分项、分值、说明/评审要点列）时按行摘要填写；
-  条文式评分办法、或已进入 evaluation.factors 的因素不得重复填入 score_table；原文无独立评分汇总表时该字段必须给空数组 []；
+- evaluation.factors 必须抽取评分办法的全部最细粒度评分项并逐条列出：每个有独立分值或评审要点的打分项一条（保留分值与 source_quote）；
+  评分大类/章节标题（如「技术 30 分」「施工组织设计评审」）只是分组，不得用大类汇总分替代其下细项；无论条文式还是表格，表格中的每个评分行都必须进入 factors；
+- score_table 只装独立评分汇总表，即独立于评分明细之外、单独成表的大类评分汇总或分值换算表（factor 为大类名称、comment 为一句话评审说明）；
+  评标办法章节内逐项列出「评分项+分值+评审要点」的明细表是 evaluation.factors 的数据来源，不得整表搬进 score_table；
+  条文式评分办法、或已进入 evaluation.factors 的因素不得重复填入 score_table；原文没有独立于评分明细之外的大类汇总表时，该字段必须给空数组 []；
+- source_quote 与 thresholds 的逐字连续子串要求只约束引用保真，不得据此合并、省略评分细项或抬高抽取粒度；表格细项的 quote 取该评分项所在单元格内连续且可在原文检索到的片段；
 - 服务/活动/培训/咨询需求填入 service_spec；明确标注为技术要求、技术参数、技术规格的内容仍填入 tech，不得因本章重点是服务而丢弃。
 """
 
