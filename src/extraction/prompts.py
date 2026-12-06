@@ -8,9 +8,21 @@ PROMPT_VERSION = "v5"
 # 顺序关键：评标类优先于格式，避免「评分办法」落在 basic；
 # 工程类专用关键词（工程量清单）先于通用技术条款；
 # 服务/咨询/活动类关键词（课程、活动、方案、培训）独立于技术条款路由。
+
+#: 投标/响应文件格式章节的面包屑关键词；FOCUS_RULES 路由、误填清除与兜底补齐
+#: 共用同一口径，禁止在抽取器另写字面量。「投标材料格式」为政府采购货物类
+#: 招标文件的常见同义章名（T-068：真实货物样本 04/05 实测，原仅认「投标文件格式」）。
+BID_FORMAT_KEYWORDS: tuple[str, ...] = (
+    "投标文件格式",
+    "响应文件格式",
+    "投标组成",
+    "响应文件组成",
+    "投标材料格式",
+)
+
 FOCUS_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (("评标", "评审", "评分", "打分", "评分办法", "评审办法"), "evaluation"),
-    (("投标文件格式", "响应文件格式", "投标组成", "响应文件组成"), "bid_format"),
+    (BID_FORMAT_KEYWORDS, "bid_format"),
     (("工程量清单", "清单计价"), "bill_of_quantities"),
     # 服务/活动/咨询类的需求与方案（独立于工程技术条款）
     (("课程体系", "课程设置", "培训计划", "培训方案", "活动方案",
@@ -46,6 +58,17 @@ def focus_for_chapter(path: list[str], title: str) -> str:
         if any(keyword in haystack for keyword in keywords):
             return focus
     return DEFAULT_FOCUS
+
+
+def is_bid_format_breadcrumb(path: list[str], title: str) -> bool:
+    """面包屑（祖先路径 + 当前标题）是否指向投标/响应文件格式章节。
+
+    供抽取器的误填清除（_drop_misplaced_bid_format）与兜底补齐
+    （_ensure_bid_format_items）复用，与 FOCUS_RULES 的 bid_format 路由
+    共享 BID_FORMAT_KEYWORDS，避免关键词口径漂移（T-068）。
+    """
+    breadcrumb = " ".join([*path, title])
+    return any(keyword in breadcrumb for keyword in BID_FORMAT_KEYWORDS)
 
 
 _SYSTEM_TEMPLATE = """你是一名招标文件结构化抽取助手。从给定的章节文本中提取信息，

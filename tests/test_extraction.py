@@ -413,3 +413,67 @@ def test_deepseek_caller_respects_zero_retries(monkeypatch):
     DeepSeekModelCaller()
 
     assert captured["max_retries"] == 0
+
+# ---- T-068 投标材料格式章节路由（货物样本「投标材料格式」同义识别）----
+
+class _BidFormatCaller:
+    """格式章固定返回 bid_format 条目，模拟真实模型对格式章的输出。"""
+
+    def generate(self, messages, json_mode):
+        payload = {
+            "basic": {},
+            "evaluation": {"factors": [], "preliminary_review": [], "score_table": []},
+            "qualification": {"items": []},
+            "bid_format": {"items": [{"title": "开标一览表", "content": ""}]},
+            "contract": {"highlights": []},
+            "tech": {"requirements": []},
+        }
+        return {
+            "content": json.dumps(payload, ensure_ascii=False),
+            "finish_reason": "stop",
+            "json_mode_used": True,
+        }
+
+
+def test_t068_focus_routing_bid_material_format_chapter():
+    # 货物样本格式章为「投标材料格式」，与「投标文件格式」同义，须路由到 bid_format
+    assert focus_for_chapter([], "第七章 投标材料格式") == "bid_format"
+    # 既有口径保持不变
+    assert focus_for_chapter([], "第八章 投标文件格式") == "bid_format"
+    assert focus_for_chapter([], "第三章 投标人须知") == "qualification"
+
+
+def test_t068_drop_keeps_bid_format_in_material_format_chapter():
+    partial = {
+        **_EMPTY_PARTIAL,
+        "bid_format": {"items": [{"title": "投标函（上传扫描件）"}]},
+    }
+    result = _drop_misplaced_bid_format([partial], [], "第七章 投标材料格式")
+
+    assert result[0]["bid_format"]["items"] == [{"title": "投标函（上传扫描件）"}]
+
+
+def test_t068_ensure_bid_format_items_for_material_format_chapter():
+    text = (
+        "开标一览表（实质性格式）\n"
+        "投标书（实质性格式）\n"
+        "附：法定代表人身份证明\n"
+    )
+    result = _ensure_bid_format_items([_EMPTY_PARTIAL], [], "第七章 投标材料格式", text)
+
+    titles = [item["title"] for item in result[0]["bid_format"]["items"]]
+    assert "开标一览表（实质性格式）" in titles
+    assert "投标书（实质性格式）" in titles
+
+
+def test_t068_bid_material_format_items_survive_pipeline():
+    # 端到端复现 T-067 的 bid_format_items 0/23：格式章模型条目经 drop/ensure 后必须存活
+    unit = Unit("第七章 投标材料格式", [], "开标一览表（实质性格式）")
+    stats = ExtractStats()
+
+    result = _extract_unit(unit, _BidFormatCaller(), stats)
+    result = _drop_misplaced_bid_format(result, unit.path, unit.title)
+    result = _ensure_bid_format_items(result, unit.path, unit.title, unit.text)
+
+    titles = [item["title"] for item in result[0]["bid_format"]["items"]]
+    assert "开标一览表" in titles
