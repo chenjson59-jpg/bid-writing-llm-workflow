@@ -164,3 +164,42 @@ def test_running_header_miss_falls_back_to_body_headings():
     titles = [line for line in md.splitlines() if line.startswith("# ")]
     assert titles == ["# 第一章 投标邀请", "# 第二章 投标人须知", "# 第三章 采购需求"]
     assert "邀请函正文。" in md and "需求正文。" in md
+
+def test_bare_chapter_toc_entries_with_leader_next_line_are_skipped():
+    # 示范文本目录形态：裸「第X章」行，标题与点线引导在下一行；目录条目不得消耗章节序号，
+    # 正文开章的裸章节号应与下一行标题拼成「# 第X章 标题」，正文不得塌缩进末章
+    header = "北京市政府采购项目公开招标文件示范文本"
+    pages = {
+        1: f"{header}\n封面内容。",
+        2: f"{header}\n目录\n第一章\n投标邀请........2\n第二章\n投标人须知........5",
+        3: f"{header}\n第一章\n投标邀请\n一、项目基本情况\n邀请函正文。",
+        4: f"{header}\n第二章\n投标人须知\n须知正文条款。",
+    }
+    md = build_chapter_markdown(pages)
+    titles = [line for line in md.splitlines() if line.startswith("# ")]
+    assert titles == ["# 第一章 投标邀请", "# 第二章 投标人须知"]
+    ch1, ch2 = md.split("# 第二章 投标人须知")
+    assert "邀请函正文。" in ch1 and "目录" in ch1
+    assert "须知正文条款。" in ch2
+    # 目录点线行保留为正文文本，但不得形成额外 H1
+    assert md.count("# 第") == 2 and "........" in md
+
+
+def test_in_document_chapter_enumeration_does_not_hijack_boundaries():
+    # 正文中间「招标文件包括以下部分」的背靠背章目枚举（裸章节号+标题+下一章节号），
+    # 不得劫持 expected 章节边界；真正的开章标题在后续页面
+    header = "北京市政府采购项目公开招标文件示范文本"
+    pages = {
+        1: f"{header}\n第一章\n投标邀请\n正文一。",
+        2: (
+            f"{header}\n7.1 招标文件包括以下部分：\n"
+            "第一章\n投标邀请\n第二章\n投标人须知\n7.2 投标人应认真阅读全部内容。"
+        ),
+        3: f"{header}\n第二章\n投标人须知\n正文二。",
+    }
+    md = build_chapter_markdown(pages)
+    titles = [line for line in md.splitlines() if line.startswith("# ")]
+    assert titles == ["# 第一章 投标邀请", "# 第二章 投标人须知"]
+    ch1, ch2 = md.split("# 第二章 投标人须知")
+    assert "7.1 招标文件包括以下部分：" in ch1
+    assert "正文二。" in ch2 and "投标人应认真阅读全部内容" in ch1

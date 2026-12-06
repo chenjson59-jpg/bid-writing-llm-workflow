@@ -122,35 +122,83 @@ def _build_from_running_headers(
     return "\n\n".join(sections) + "\n"
 
 
+def _looks_like_bare_title(line: str) -> bool:
+    """裸「第X章」行的下一行是否像章节短标题（短、无句末标点、非编号/点线/章节行）。"""
+    if len(line) > 25 or re.search(r"[。；！？?!：]", line):
+        return False
+    if re.search(r"[.．·]{3,}", line) or re.match(r"^\d+(?:\.\d+)*", line):
+        return False
+    return not (
+        re.match(r"^[一二三四五六七八九十]+、", line) or bool(CHAPTER_LINE_RE.match(line))
+    )
+
+
 def _build_from_body_headings(pages: Mapping[int, str]) -> str:
-    """回退策略：按正文行首「第X章」标题切分（适合简单文档与合成测试）。"""
+    """回退策略：按正文行首「第X章」标题切分（适合简单文档与合成测试）。
+
+    额外识别示范文本中两类非开章的「第X章」行：
+    - 目录条目：裸章节号的下一行为点线引导行，跳过且不占章节序号；
+    - 章目枚举：「章节行+标题行+另一章节行」背靠背清单（如招标文件构成），跳过且不占序号。
+    裸章节号的正文开章把下一行短标题拼为「第X章 标题」并消费该标题行。
+    """
     preamble: list[str] = []
     headings: list[str] = []
     bodies: list[list[str]] = []
     expected = 1
     toc_leader_re = re.compile(r"[.．·]{3,}")
 
+    lines: list[str] = []
     for page_no in sorted(pages):
         for raw_line in pages[page_no].splitlines():
             line = raw_line.strip()
-            if not line:
+            if line:
+                lines.append(line)
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        is_toc_line = bool(toc_leader_re.search(line))
+        match = None if is_toc_line else CHAPTER_LINE_RE.match(line)
+        if match:
+            number = _chapter_number(line)
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            nxt2 = lines[i + 2] if i + 2 < len(lines) else ""
+            is_toc_entry = match.group(2) is None and bool(toc_leader_re.search(nxt))
+            # 背靠背枚举的延续：上一行是短标题、再上一行是章节行（覆盖枚举末项 nxt2 非章节的情况）
+            prev_is_enum_pair = (
+                i >= 2
+                and bool(CHAPTER_LINE_RE.match(lines[i - 2]))
+                and _looks_like_bare_title(lines[i - 1])
+            )
+            is_enumeration = (
+                number == expected
+                and _looks_like_bare_title(nxt)
+                and (bool(CHAPTER_LINE_RE.match(nxt2)) or prev_is_enum_pair)
+            )
+            if is_toc_entry or is_enumeration:
+                i += 1
                 continue
-            is_toc_line = bool(toc_leader_re.search(line))
-            match = None if is_toc_line else CHAPTER_LINE_RE.match(line)
-            if match:
-                number = _chapter_number(line)
-                if number == expected:
-                    headings.append(re.sub(r"\s+", " ", line))
+            if number == expected:
+                if match.group(2) is None and _looks_like_bare_title(nxt):
+                    headings.append(f"{match.group(1)} {nxt}")
                     bodies.append([])
                     expected += 1
+                    i += 2
                     continue
-                if number is not None and number < expected:
-                    # 页眉重复的当前/既往章节名：跳过标题行，正文保留
-                    continue
-            if headings:
-                bodies[-1].append(line)
-            else:
-                preamble.append(line)
+                headings.append(re.sub(r"\s+", " ", line))
+                bodies.append([])
+                expected += 1
+                i += 1
+                continue
+            if number is not None and number < expected:
+                # 页眉重复的当前/既往章节名：跳过标题行，正文保留
+                i += 1
+                continue
+        if headings:
+            bodies[-1].append(line)
+        else:
+            preamble.append(line)
+        i += 1
 
     if not headings:
         raise ValueError("未在 PDF 文本中识别到任何「第X章」正文标题，无法归一章节")
