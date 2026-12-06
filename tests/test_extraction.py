@@ -505,7 +505,7 @@ def test_t069_normalize_pseudonym_budget():
 
 
 def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v7"  # T-073 再次 bump（v6→v7），当前版本在此锁定
+    assert PROMPT_VERSION == "v8"  # T-075 再次 bump（v7→v8），当前版本在此锁定
     doc = ParsedDocument(
         doc_id="t070",
         doc_type="tender_file",
@@ -527,7 +527,7 @@ def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
         markdown="正文",
     )
     # 缓存标签携带新版本，旧提示词产物自然失效（A10/A13）
-    assert "|v7|" in _cache_tag(doc)
+    assert "|v8|" in _cache_tag(doc)
 
 
 def test_t070_prompt_requires_verbatim_continuous_quote():
@@ -550,7 +550,7 @@ def test_t070_prompt_score_table_leave_empty_without_summary_table():
 
 
 def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v7"
+    assert PROMPT_VERSION == "v8"
     doc = ParsedDocument(
         doc_id="t073",
         doc_type="tender_file",
@@ -571,8 +571,8 @@ def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v7，旧提示词产物自然失效（A10/A13）
-    assert "|v7|" in _cache_tag(doc)
+    # 缓存标签携带当前版本（T-075 已 bump 至 v8），旧提示词产物自然失效（A10/A13）
+    assert "|v8|" in _cache_tag(doc)
 
 
 def test_t073_prompt_requires_fine_grained_evaluation_factors():
@@ -599,5 +599,69 @@ def test_t073_prompt_verbatim_contract_must_not_raise_granularity():
     # 逐字契约只约束引用保真，不得据此合并、省略评分细项或抬高抽取粒度
     assert "抬高抽取粒度" in system
     # v6 既有逐字契约必须保留，不弱化
+    assert "连续子串" in system
+    assert "不得拼接不相邻单元格" in system
+# ---- T-075 治理 contract_highlights 过抽：项目专用实质要点粒度契约（v8）----
+
+
+def test_t075_prompt_version_bumped_to_v8_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v8"
+    doc = ParsedDocument(
+        doc_id="t075",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t075.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t075").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v8，v7 提示词产物自然失效（A10/A13）
+    assert "|v8|" in _cache_tag(doc)
+
+
+def test_t075_prompt_contract_highlights_source_boundary_special_vs_general():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 以专用合同条款/合同协议书等项目专属约定为主要来源
+    assert "专用合同条款" in system
+    assert "合同协议书" in system
+    # 通用合同条款/示范文本的模板条文不得逐条搬运
+    assert "通用合同条款" in system
+    assert "模板条文" in system
+
+
+def test_t075_prompt_contract_highlights_material_clause_criteria_and_exclusions():
+    system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
+    # 只抽项目专用的实质性合同要点
+    assert "实质性合同要点" in system
+    # 排除词语定义、无项目特定值的通用义务复述、未填值的模板空壳句
+    assert "词语定义" in system
+    assert "通用义务复述" in system
+    assert "空壳句" in system
+
+
+def test_t075_prompt_contract_highlights_dedup_and_leave_empty():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 同一要点重复出现（正文叙述与列表）合并为一条
+    assert "合并为一条" in system
+    # 无项目专用合同要点时给空数组，不得用模板条文凑数
+    assert "空数组 []" in system
+
+
+def test_t075_prompt_v7_rules_must_not_be_weakened():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # v7 的 factors 细粒度、score_table 边界与 v6 逐字契约必须原样保留
+    assert "最细粒度评分项" in system
+    assert "不得整表搬进 score_table" in system
     assert "连续子串" in system
     assert "不得拼接不相邻单元格" in system
