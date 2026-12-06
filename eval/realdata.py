@@ -172,7 +172,11 @@ def build_chapter_markdown(pages: Mapping[int, str]) -> str:
     }
     titles = _toc_chapter_titles(normalized)
     if titles:
-        return _build_from_running_headers(normalized, titles)
+        try:
+            return _build_from_running_headers(normalized, titles)
+        except ValueError:
+            # 每页页眉不含章节核心名（如页眉统一为项目名）时，回退正文「第X章」标题切分
+            return _build_from_body_headings(normalized)
     return _build_from_body_headings(normalized)
 
 

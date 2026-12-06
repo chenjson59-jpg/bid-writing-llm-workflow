@@ -126,3 +126,14 @@ def test_equal_length_contact_names_follow_text_order():
     result = desensitize(text)
     assert result.mapping["person"] == {"刘士伟": "【联系人A】", "侯凤成": "【联系人B】"}
     assert "【联系人A】" in result.text and "【联系人B】" in result.text
+
+def test_contact_label_with_internal_spaces_is_masked():
+    # PDF 抽取常把「联系人」拆成「联  系  人」；标签字间水平空白不得阻断人名捕获，
+    # 但冒号后仍不跨行，空白模板字段语义不变
+    text = "联  系  人：吴寒\n电  话：010-55533669\n联系人：\n地址：某市某路 1 号"
+    result = desensitize(text)
+    assert "吴寒" not in result.text
+    assert "【联系人A】" in result.text
+    # 空联系人字段仍不得跨行吞掉下一行地址标签
+    assert "地址：某市某路 1 号" in result.text
+    assert set(result.mapping.get("person", {})) == {"吴寒"}

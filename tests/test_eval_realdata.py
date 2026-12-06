@@ -149,3 +149,18 @@ def test_lone_hash_marker_lines_are_not_markdown_headings():
     assert titles == ["# 第一章 投标邀请", "# 第二章 采购需求"]
     assert "#\n安装方式" not in md
     assert "安装方式" in md and "支持抱杆、壁挂安装。" in md
+
+def test_running_header_miss_falls_back_to_body_headings():
+    # 每页页眉都是项目名（不含任何章节核心名），目录能解析出章节时应回退正文「第X章」切分而非报错
+    project_header = "某单位职工普惠活动采购文件示范文本"
+    pages = {
+        1: f"{project_header}\n封面内容。",
+        2: f"{project_header}\n目录\n第一章 投标邀请....1\n第二章 投标人须知....2\n第三章 采购需求....3",
+        3: f"{project_header}\n第一章 投标邀请\n邀请函正文。",
+        4: f"{project_header}\n第二章 投标人须知\n须知正文。",
+        5: f"{project_header}\n第三章 采购需求\n需求正文。",
+    }
+    md = build_chapter_markdown(pages)
+    titles = [line for line in md.splitlines() if line.startswith("# ")]
+    assert titles == ["# 第一章 投标邀请", "# 第二章 投标人须知", "# 第三章 采购需求"]
+    assert "邀请函正文。" in md and "需求正文。" in md

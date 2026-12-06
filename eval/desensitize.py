@@ -42,8 +42,15 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9_.+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+")
 _ID_CARD_RE = re.compile(r"(?<!\d)\d{17}[\dXx](?!\d)")
 _BANK_CARD_RE = re.compile(r"(?<!\d)\d{16,19}(?!\d)")
 _MONEY_RE = re.compile(r"(?<!\d)(\d[\d,]*(?:\.\d+)?)(\s*万元)")
+def _spaced_label(label: str) -> str:
+    """标签字符间允许 PDF 抽取产生的水平空白（如「联  系  人」），不允许跨行。"""
+    return r"[ \t]*".join(re.escape(ch) for ch in label)
+
+
 _CONTACT_RE = re.compile(
-    r"(?:项目联系人|项目负责人|联系人|负责人)[姓名]{0,2}[：:][ \t]*([\u4e00-\u9fa5]{2,4})"
+    r"(?:"
+    + "|".join(_spaced_label(name) for name in ("项目联系人", "项目负责人", "联系人", "负责人"))
+    + r")[姓名]{0,2}[：:][ \t]*([\u4e00-\u9fa5]{2,4})"
 )
 # 空模板字段常出现「联系人：/地址：/电话：」等标签，不得误判为人名
 _NAME_STOPWORDS = frozenset(
