@@ -477,3 +477,23 @@ def test_t068_bid_material_format_items_survive_pipeline():
 
     titles = [item["title"] for item in result[0]["bid_format"]["items"]]
     assert "开标一览表" in titles
+
+
+# ---- T-069 脱敏假名预算金额归一（【金额X】万元/元）----
+
+
+def test_t069_normalize_pseudonym_budget():
+    # 04 形态：预算/最高限价两个不同假名，取首个，去标签与空白
+    assert _normalize_budget("预算金额：【金额A】 万元；最高限价：【金额B】 万元") == "【金额A】万元"
+    # 05/06 形态：同假名两单元格拼接
+    assert _normalize_budget("项目预算金额：【金额A】 万元、项目最高限价：【金额A】 万元") == "【金额A】万元"
+    # 07 形态：万元/元混合单位，首个匹配保留万元
+    assert _normalize_budget("投资额（如有）： 【金额A】万元；合同估算价（如有）： 【金额A】元") == "【金额A】万元"
+    # 无内部空白变体，字母覆盖到 G
+    assert _normalize_budget("本项目预算为人民币【金额G】万元") == "【金额G】万元"
+    # 数字金额回退口径保持不变
+    assert _normalize_budget("项目预算金额：300 万元、项目最高限价：300 万元") == "300万元"
+    assert _normalize_budget("人民币 50 元") == "50元"
+    # 假名与数字都无法匹配时回退 strip 原文；空串仍为空串
+    assert _normalize_budget("待定") == "待定"
+    assert _normalize_budget("") == ""

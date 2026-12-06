@@ -409,13 +409,25 @@ def _ensure_bid_format_items(
 
 
 _BUDGET_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(万元|元)")
+#: 脱敏假名金额（eval/desensitize.py 生成的【金额X】，X 为一个或多个大写字母，
+#: 26 个以上时为 AA、AB…）；与数字金额走同一「取首个金额+单位」契约（T-069）。
+_BUDGET_PSEUDONYM_RE = re.compile(r"(【金额[A-Z]+】)\s*(万元|元)")
 
 
 def _normalize_budget(value: Any) -> str:
-    """预算金额归一：从「项目预算金额：300 万元、最高限价：300 万元」取「300万元」。"""
+    """预算金额归一：取首个「金额+单位」，剥离字段标签与多单元格拼接文本。
+
+    数字金额（「项目预算金额：300 万元、最高限价：300 万元」→「300万元」）与脱敏
+    假名金额（「预算金额：【金额A】 万元；最高限价：【金额B】 万元」→「【金额A】万元」，
+    T-069）均只保留首个匹配；假名优先以避免同串中的评分数字误命中；两者都不匹配时
+    回退 strip 后原文。
+    """
     text = str(value or "").strip()
     if not text:
         return ""
+    pseudonym = _BUDGET_PSEUDONYM_RE.search(text)
+    if pseudonym:
+        return f"{pseudonym.group(1)}{pseudonym.group(2)}"
     match = _BUDGET_RE.search(text)
     if not match:
         return text
