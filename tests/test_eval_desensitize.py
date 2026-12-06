@@ -137,3 +137,60 @@ def test_contact_label_with_internal_spaces_is_masked():
     # 空联系人字段仍不得跨行吞掉下一行地址标签
     assert "地址：某市某路 1 号" in result.text
     assert set(result.mapping.get("person", {})) == {"吴寒"}
+
+def test_contact_enumeration_names_all_masked():
+    # 联系人标签后顿号枚举的多个人名均须捕获，不能只留首个；冒号后仍不跨行
+    text = "项目联系人：何江敏、周满堂\n联系人： 杨珊珊、李章兴\n联系人：\n地址：某市某路 1 号"
+    result = desensitize(text)
+    for name in ("何江敏", "周满堂", "杨珊珊", "李章兴"):
+        assert name not in result.text
+    assert set(result.mapping["person"]) == {"何江敏", "周满堂", "杨珊珊", "李章兴"}
+    # 空联系人字段不得跨行吞掉下一行地址
+    assert "地址：某市某路 1 号" in result.text
+
+
+def test_contact_enumeration_stops_before_following_contact_field():
+    # PDF 抽取中姓名后可能直接接「联系电话」标签，枚举人名不得吞掉标签首字
+    text = "联系人：何江敏、周满堂联系电话：010-69248172"
+    result = desensitize(text)
+    assert "何江敏" not in result.text and "周满堂" not in result.text
+    assert "周满堂联" not in result.mapping["person"]
+    assert set(result.mapping["person"]) == {"何江敏", "周满堂"}
+    assert "联系电话：【电话A】" in result.text
+
+
+def test_label_anchored_bare_landline_is_masked():
+    # 无区号 7-8 位座机仅在电话类标签后捕获；无标签的裸数字不得误判
+    text = "监督电话（如有）： 69057236\n电话： 010-69036899\n发货数量 69057236 件。"
+    result = desensitize(text)
+    lines = result.text.splitlines()
+    # 标签锚定的无区号座机与 010 座机均脱敏
+    assert "69057236" not in lines[0] and "010-69036899" not in lines[1]
+    # 无标签的同形裸数字必须保留，不得误判为电话
+    assert lines[2] == "发货数量 69057236 件。"
+    assert result.mapping["phone"]["69057236"]
+
+
+def test_yuan_denominated_budget_amount_is_masked():
+    # 标签锚定的「元」计价预算金额入金额映射；售价 0 元、人均标准等非预算金额保持原文
+    text = (
+        "设最高投标限价，为人民币： 3333709.29 元\n"
+        "合同估算价（如有）： 333.370929元\n"
+        "4.售价：0 元。\n"
+        "按照每人最高100 元标准发放物资。"
+    )
+    result = desensitize(text)
+    assert "3333709.29" not in result.text and "333.370929" not in result.text
+    assert "售价：0 元" in result.text and "每人最高100 元标准" in result.text
+    assert result.mapping["money"]["3333709.29"]
+    assert result.mapping["money"]["333.370929"]
+
+
+def test_contact_method_label_captures_person_but_not_phone_only():
+    # 「联系方式」纳入联系人标签枚举：其后为人名（含泛称呼）时捕获，为电话/空白时不误捕
+    text = "联系方式：张老师010-83508641\n联系方式：010-83508642\n联系方式：/"
+    result = desensitize(text)
+    assert "张老师" not in result.text
+    assert result.mapping["person"] == {"张老师": "【联系人A】"}
+    assert "010-83508641" not in result.text and "010-83508642" not in result.text
+    assert "联系方式：/" in result.text

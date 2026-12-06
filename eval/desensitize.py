@@ -47,10 +47,27 @@ def _spaced_label(label: str) -> str:
     return r"[ \t]*".join(re.escape(ch) for ch in label)
 
 
-_CONTACT_RE = re.compile(
+_CONTACT_LABELS = ("项目联系人", "项目负责人", "联系人", "负责人", "联系方式")
+# 姓名后直接接下一字段标签时截断（如「周满堂联系电话：」不得吞成「周满堂联」）
+_CONTACT_FIELD_SUFFIX_RE = re.compile(
+    r"联[ \t]*系[ \t]*(?:电[ \t]*话|方[ \t]*式|人)|电[ \t]*话|邮[ \t]*箱|地[ \t]*址|传[ \t]*真|网[ \t]*址|开[ \t]*户|账[ \t]*号|单[ \t]*位|公[ \t]*司|名[ \t]*称|部[ \t]*门"
+)
+# 标签后顿号/逗号枚举的多个人名（如「项目联系人：何江敏、周满堂」）；不跨行，空字段不匹配
+_CONTACT_NAME_PART = r"(?:(?!联[ \t]*系[ \t]*(?:电[ \t]*话|方[ \t]*式|人)|电[ \t]*话|邮[ \t]*箱|地[ \t]*址|传[ \t]*真|网[ \t]*址|开[ \t]*户|账[ \t]*号|单[ \t]*位|公[ \t]*司|名[ \t]*称|部[ \t]*门)[\u4e00-\u9fa5]){2,4}"
+_CONTACT_ENUM_RE = re.compile(
     r"(?:"
-    + "|".join(_spaced_label(name) for name in ("项目联系人", "项目负责人", "联系人", "负责人"))
-    + r")[姓名]{0,2}[：:][ \t]*([\u4e00-\u9fa5]{2,4})"
+    + "|".join(_spaced_label(name) for name in _CONTACT_LABELS)
+    + r")[姓名]{0,2}[：:][ \t]*"
+    r"(" + _CONTACT_NAME_PART + r"(?:[、，,][ \t]*" + _CONTACT_NAME_PART + r")*)"
+)
+# 电话类标签后无区号的 7-8 位座机（如「监督电话（如有）： 69057236」）；无标签裸数字不捕
+_LABEL_BARE_PHONE_RE = re.compile(
+    r"((?:监督电话|联系电话|联系方式|电[ \t]*话)[^。\n：:]{0,10}[：:][ \t]*)(?<!\d)(\d{7,8})(?!\d)"
+)
+# 预算类标签后以「元」计价的金额（如「最高投标限价…3333709.29 元」）；售价/人均标准等不捕
+_LABEL_YUAN_RE = re.compile(
+    r"(?:最高投标限价|投标限价|限价|估算价|预算(?:金额)?|人民币)[^。\n]{0,20}?"
+    r"(\d[\d,]*(?:\.\d+)?)\s*元"
 )
 # 空模板字段常出现「联系人：/地址：/电话：」等标签，不得误判为人名
 _NAME_STOPWORDS = frozenset(
@@ -128,20 +145,23 @@ def _replace_entities(text: str, entities: Mapping[str, list[str]], result: Dese
 
 
 def _replace_persons(text: str, result: DesensitizeResult) -> str:
-    # 按首次出现位置去重：不使用 set，避免 PYTHONHASHSEED 随机化导致同长度姓名假名跨进程漂移
-    first_pos: dict[str, int] = {}
-    for match in _CONTACT_RE.finditer(text):
-        name = match.group(1)
-        if name in _NAME_STOPWORDS or name in first_pos:
-            continue
-        first_pos[name] = match.start(1)
-    if not first_pos:
+    # 按文本首次出现顺序去重（含顿号枚举人名）：dict 插入序确定性，避免 PYTHONHASHSEED 漂移
+    ordered_names: dict[str, int] = {}
+    for match in _CONTACT_ENUM_RE.finditer(text):
+        for raw_name in re.split(r"[、，,][ 	]*", match.group(1)):
+            name = raw_name.strip()
+            suffix = _CONTACT_FIELD_SUFFIX_RE.search(name)
+            if suffix:
+                name = name[: suffix.start()]
+            if len(name) >= 2 and name not in _NAME_STOPWORDS and name not in ordered_names:
+                ordered_names[name] = len(ordered_names)
+    if not ordered_names:
         return text
     # 假名按文本首次出现顺序登记，保证同值同码且跨进程稳定
-    for name in first_pos:
+    for name in ordered_names:
         result.pseudonym("person", name)
     # 替换串长名优先，避免短名子串先替换；同长度按首次出现次序
-    ordered = sorted(first_pos, key=lambda item: (-len(item), first_pos[item]))
+    ordered = sorted(ordered_names, key=lambda item: (-len(item), ordered_names[item]))
     name_pattern = re.compile("|".join(re.escape(name) for name in ordered))
     return name_pattern.sub(lambda m: result.mapping["person"][m.group(0)], text)
 
@@ -165,11 +185,22 @@ def _replace_rules(text: str, result: DesensitizeResult) -> str:
 
     masked = _RULE_PATTERN.sub(_sub, text)
 
+    def _bare_phone_sub(bare_match: re.Match[str]) -> str:
+        return bare_match.group(1) + result.pseudonym("phone", bare_match.group(2))
+
+    masked = _LABEL_BARE_PHONE_RE.sub(_bare_phone_sub, masked)
+
     def _money_sub(money_match: re.Match[str]) -> str:
         number, suffix = money_match.group(1), money_match.group(2)
         return result.pseudonym("money", number) + suffix
 
-    return _MONEY_RE.sub(_money_sub, masked)
+    masked = _MONEY_RE.sub(_money_sub, masked)
+
+    def _yuan_sub(yuan_match: re.Match[str]) -> str:
+        number = yuan_match.group(1)
+        return yuan_match.group(0).replace(number, result.pseudonym("money", number), 1)
+
+    return _LABEL_YUAN_RE.sub(_yuan_sub, masked)
 
 
 def desensitize(text: str, entities: Mapping[str, list[str]] | None = None) -> DesensitizeResult:
