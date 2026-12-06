@@ -1,4 +1,5 @@
 """结构化抽取（A9–A14）测试。"""
+import hashlib
 import json
 
 import pytest
@@ -10,6 +11,7 @@ from src.extraction.extractor import (
     DeepSeekModelCaller,
     ExtractStats,
     Unit,
+    _cache_tag,
     _drop_misplaced_bid_format,
     _ensure_bid_format_items,
     _extract_unit,
@@ -20,7 +22,7 @@ from src.extraction.extractor import (
     merge_list,
     merge_partials,
 )
-from src.extraction.prompts import focus_for_chapter
+from src.extraction.prompts import PROMPT_VERSION, build_prompt, focus_for_chapter
 from src.extraction.schema import (
     normalize_bool,
     normalize_category,
@@ -28,7 +30,7 @@ from src.extraction.schema import (
     normalize_number,
     normalize_str_list,
 )
-from src.parsing.models import Section, TocEntry
+from src.parsing.models import ParsedDocument, Section, TocEntry
 
 # 一段合法的模型 JSON 输出
 _OK_JSON = json.dumps(
@@ -497,3 +499,49 @@ def test_t069_normalize_pseudonym_budget():
     # 假名与数字都无法匹配时回退 strip 原文；空串仍为空串
     assert _normalize_budget("待定") == "待定"
     assert _normalize_budget("") == ""
+
+
+# ---- T-070 提示词逐字契约、score_table 留白与版本升级（v6）----
+
+
+def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v6"
+    doc = ParsedDocument(
+        doc_id="t070",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t070.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t070").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带新版本，旧提示词产物自然失效（A10/A13）
+    assert "|v6|" in _cache_tag(doc)
+
+
+def test_t070_prompt_requires_verbatim_continuous_quote():
+    system = build_prompt([], "第三章 投标人须知", "正文")[0]["content"]
+    assert "连续子串" in system
+    assert ("禁止改写" in system) or ("不得改写" in system)
+    assert "不得拼接不相邻单元格" in system
+    # 逐字契约同时覆盖 source_quote 与 thresholds
+    assert "source_quote" in system
+    assert "thresholds" in system
+
+
+def test_t070_prompt_score_table_leave_empty_without_summary_table():
+    system = build_prompt([], "第四章 评标办法", "正文")[0]["content"]
+    # 无独立评分汇总表时必须留空，禁止把 factors 重复镜像进 score_table
+    assert "独立评分汇总表" in system
+    assert "空数组 []" in system
