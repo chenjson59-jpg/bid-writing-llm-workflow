@@ -287,7 +287,7 @@ def _main_real(args: argparse.Namespace) -> int:
     try:
         # 预检在创建运行目录之前失败，避免半成品；caller 在 run_real 内按样本构造
         realmode.ensure_real_configured()
-        report = run_real()
+        report = run_real(args.datasets_dir)
     except realmode.RealCallerConfigError as exc:
         print(f"真实模式配置错误：{exc}", file=sys.stderr)
         return 2
@@ -316,6 +316,7 @@ def _main_real(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Golden Data 离线评测（T-020/T-021）")
     parser.add_argument("--out", type=Path, default=None, help="可选：把 JSON 报告写入该路径")
+    parser.add_argument("--datasets-dir", type=Path, default=None, help="可选：数据集目录（如 gitignored 的 eval/datasets/real）；缺省为 eval/datasets/golden")
     parser.add_argument(
         "--real",
         action="store_true",
@@ -330,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
     if mode == realmode.MODE_REAL:
         return _main_real(args)
 
-    results = run_all()
+    results = run_all(args.datasets_dir)
     for result in results:
         if result.passed:
             print(f"[PASS] {result.name}")

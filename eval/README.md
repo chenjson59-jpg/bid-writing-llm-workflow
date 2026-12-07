@@ -19,17 +19,24 @@
 ```text
 eval/
 ├── harness/                     # 评测代码（loader / runner，含单元测试见 tests/test_eval_harness.py）
-└── datasets/golden/<样本>/
-    ├── meta.json                # doc_id、doc_type、parser、场景说明
-    ├── tender.md                # 手工构造的招标 Markdown，一级标题「# 第X章 …」分章
-    ├── llm_fixtures.json        # 按章节标题键控的假模型返回队列（抽取链）
-    ├── expected_extraction.json # 人工核定的期望 TenderDocument（稳定投影，编写链输入）
-    └── writing/                 # T-022 编写评测数据集（第 8 节）
-        ├── fixtures.json                # planner/writer/reviewer/reviser 脚本夹具
-        ├── retrieval.json               # 按章节标题键控的 Fake 检索片段
-        ├── profile.json                 # 投标人资料（可空）
-        ├── config.json                  # retrieval_degraded 等开关
-        └── expected_writing_metrics.json # 人工冻结的两臂期望指标
+├── realdata.py                  # T-060 真实 PDF 章节归一（CMap 修正/页眉切章/独立 # 标记清除，零网络）
+├── desensitize.py               # T-060 确定性脱敏引擎（实体字典 + 规则，同值同码、可复跑）
+├── datasets/golden/<样本>/       # 离线冻结基线（入库）
+│   ├── meta.json                # doc_id、doc_type、parser、场景说明
+│   ├── tender.md                # 手工构造的招标 Markdown，一级标题「# 第X章 …」分章
+│   ├── llm_fixtures.json        # 按章节标题键控的假模型返回队列（抽取链）
+│   ├── expected_extraction.json # 人工核定的期望 TenderDocument（稳定投影，编写链输入）
+│   └── writing/                 # T-022 编写评测数据集（第 8 节）
+│       ├── fixtures.json                # planner/writer/reviewer/reviser 脚本夹具
+│       ├── retrieval.json               # 按章节标题键控的 Fake 检索片段
+│       ├── profile.json                 # 投标人资料（可空）
+│       ├── config.json                  # retrieval_degraded 等开关
+│       └── expected_writing_metrics.json # 人工冻结的两臂期望指标
+└── datasets/real/<样本>/         # T-060 真实脱敏数据集（整目录 gitignore，不入库；见 9.5）
+    ├── meta.json / tender.md / llm_fixtures.json（空对象）/ expected_extraction.json
+    ├── entities.json            # 显式实体字典（原值，仅本地）
+    ├── mapping.json             # 原值↔假名可逆映射与计数（原值，仅本地）
+    └── provenance.md            # 公告 URL、file_id、脱敏口径与 gold 边界
 ```
 
 ## 3. 运行方式
@@ -327,3 +334,29 @@ gitignore，同秒运行自动加 `-2/-3` 后缀）：
   `<name>/chroma/` 落隔离临时向量库；
 - `--out` 额外写一份报告副本到指定路径。报告信封 `kind` 分别为
   `extraction_real_eval` / `writing_real_eval`，`mode=real`，与离线信封版本独立。
+
+### 9.5 真实脱敏数据集（T-060，`eval/datasets/real/`，仅本地、仅 `--real`）
+
+W-1 真实评测基线的样本来自公开招标文件，经本地工具链处理后整目录 gitignore，
+**不随仓库分发、CI 永不触达**：
+
+```powershell
+# 1) 真实 PDF → 8 章 H1 markdown（eval/realdata.py，零网络）
+uv run --frozen python -m eval.realdata --pdf "招标文件/<file>.pdf" --out tmp_output/raw.md
+# 2) 确定性脱敏（eval/desensitize.py；假名同值同码，跨进程可复跑）
+uv run --frozen python -m eval.desensitize --input tmp_output/raw.md `
+  --entities eval/datasets/real/<sample>/entities.json `
+  --out eval/datasets/real/<sample>/tender.md `
+  --mapping eval/datasets/real/<sample>/mapping.json
+# 3) 仅能以真实 caller 模式冒烟（非门禁；离线 GoldenCaller 对空夹具会显式 KeyError）
+uv run --frozen python -m eval.harness.runner --real --datasets-dir eval/datasets/real
+```
+
+- 脱敏口径：机构/地址/联系人/电话/邮箱/项目编号/金额替换为「【类别+字母】」稳定假名，
+  评分分值、技术参数、合同通用条款与章节结构保留；`mapping.json` 可逆但仅存本地，
+  残留扫描（电话/邮箱/证件/银行卡规则）须为零，法规年份、技术参数等数字保留需人工复核；
+- gold 约束：`expected_extraction.json` 只依据脱敏后 `tender.md` 人工标注，所有标量与
+  source_quote 必须通过与生产 `ground_check` 同口径的逐字溯源断言，缺位留空、不臆造；
+- 指标语义与 9.2 一致：真实 LLM 输出非确定，只做字段级 P/R/F1 与信息性 diff，
+  不做精确匹配门禁，不回写 golden；首份样本的实测基线与已知缺口见
+  `docs/specs/2026-12-06-t060-real-tender-desensitization-gold.md` 第 6.1 节。

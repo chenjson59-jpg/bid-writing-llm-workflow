@@ -503,7 +503,7 @@ def _main_real(
             realmode.ensure_real_configured()
         if retrieval_real:
             realretrieval.ensure_embedding_configured()
-        report = run_real(llm_real=llm_real, real_retrieval=retrieval_real)
+        report = run_real(args.datasets_dir, llm_real=llm_real, real_retrieval=retrieval_real)
     except realmode.RealCallerConfigError as exc:
         print(f"真实模式配置错误：{exc}", file=sys.stderr)
         return 2
@@ -543,6 +543,7 @@ def _main_real(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="编写阶段 Golden Data 离线评测（T-022）")
     parser.add_argument("--out", type=Path, default=None, help="可选：把 JSON 报告写入该路径")
+    parser.add_argument("--datasets-dir", type=Path, default=None, help="可选：数据集目录（如 gitignored 的 eval/datasets/real）；缺省为 eval/datasets/golden")
     parser.add_argument(
         "--real",
         action="store_true",
@@ -567,7 +568,7 @@ def main(argv: list[str] | None = None) -> int:
     if llm_real or retrieval_real:
         return _main_real(args, llm_real=llm_real, retrieval_real=retrieval_real)
 
-    results = run_all()
+    results = run_all(args.datasets_dir)
     all_passed = True
     for result in results:
         for arm in ARMS:

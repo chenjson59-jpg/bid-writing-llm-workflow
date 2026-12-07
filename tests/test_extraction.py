@@ -1,4 +1,5 @@
 """结构化抽取（A9–A14）测试。"""
+import hashlib
 import json
 
 import pytest
@@ -10,6 +11,7 @@ from src.extraction.extractor import (
     DeepSeekModelCaller,
     ExtractStats,
     Unit,
+    _cache_tag,
     _drop_misplaced_bid_format,
     _ensure_bid_format_items,
     _extract_unit,
@@ -20,7 +22,7 @@ from src.extraction.extractor import (
     merge_list,
     merge_partials,
 )
-from src.extraction.prompts import focus_for_chapter
+from src.extraction.prompts import PROMPT_VERSION, build_prompt, focus_for_chapter
 from src.extraction.schema import (
     normalize_bool,
     normalize_category,
@@ -28,7 +30,7 @@ from src.extraction.schema import (
     normalize_number,
     normalize_str_list,
 )
-from src.parsing.models import Section, TocEntry
+from src.parsing.models import ParsedDocument, Section, TocEntry
 
 # 一段合法的模型 JSON 输出
 _OK_JSON = json.dumps(
@@ -413,3 +415,568 @@ def test_deepseek_caller_respects_zero_retries(monkeypatch):
     DeepSeekModelCaller()
 
     assert captured["max_retries"] == 0
+
+# ---- T-068 投标材料格式章节路由（货物样本「投标材料格式」同义识别）----
+
+class _BidFormatCaller:
+    """格式章固定返回 bid_format 条目，模拟真实模型对格式章的输出。"""
+
+    def generate(self, messages, json_mode):
+        payload = {
+            "basic": {},
+            "evaluation": {"factors": [], "preliminary_review": [], "score_table": []},
+            "qualification": {"items": []},
+            "bid_format": {"items": [{"title": "开标一览表", "content": ""}]},
+            "contract": {"highlights": []},
+            "tech": {"requirements": []},
+        }
+        return {
+            "content": json.dumps(payload, ensure_ascii=False),
+            "finish_reason": "stop",
+            "json_mode_used": True,
+        }
+
+
+def test_t068_focus_routing_bid_material_format_chapter():
+    # 货物样本格式章为「投标材料格式」，与「投标文件格式」同义，须路由到 bid_format
+    assert focus_for_chapter([], "第七章 投标材料格式") == "bid_format"
+    # 既有口径保持不变
+    assert focus_for_chapter([], "第八章 投标文件格式") == "bid_format"
+    assert focus_for_chapter([], "第三章 投标人须知") == "qualification"
+
+
+def test_t068_drop_keeps_bid_format_in_material_format_chapter():
+    partial = {
+        **_EMPTY_PARTIAL,
+        "bid_format": {"items": [{"title": "投标函（上传扫描件）"}]},
+    }
+    result = _drop_misplaced_bid_format([partial], [], "第七章 投标材料格式")
+
+    assert result[0]["bid_format"]["items"] == [{"title": "投标函（上传扫描件）"}]
+
+
+def test_t068_ensure_bid_format_items_for_material_format_chapter():
+    text = (
+        "开标一览表（实质性格式）\n"
+        "投标书（实质性格式）\n"
+        "附：法定代表人身份证明\n"
+    )
+    result = _ensure_bid_format_items([_EMPTY_PARTIAL], [], "第七章 投标材料格式", text)
+
+    titles = [item["title"] for item in result[0]["bid_format"]["items"]]
+    assert "开标一览表（实质性格式）" in titles
+    assert "投标书（实质性格式）" in titles
+
+
+def test_t068_bid_material_format_items_survive_pipeline():
+    # 端到端复现 T-067 的 bid_format_items 0/23：格式章模型条目经 drop/ensure 后必须存活
+    unit = Unit("第七章 投标材料格式", [], "开标一览表（实质性格式）")
+    stats = ExtractStats()
+
+    result = _extract_unit(unit, _BidFormatCaller(), stats)
+    result = _drop_misplaced_bid_format(result, unit.path, unit.title)
+    result = _ensure_bid_format_items(result, unit.path, unit.title, unit.text)
+
+    titles = [item["title"] for item in result[0]["bid_format"]["items"]]
+    assert "开标一览表" in titles
+
+
+# ---- T-069 脱敏假名预算金额归一（【金额X】万元/元）----
+
+
+def test_t069_normalize_pseudonym_budget():
+    # 04 形态：预算/最高限价两个不同假名，取首个，去标签与空白
+    assert _normalize_budget("预算金额：【金额A】 万元；最高限价：【金额B】 万元") == "【金额A】万元"
+    # 05/06 形态：同假名两单元格拼接
+    assert _normalize_budget("项目预算金额：【金额A】 万元、项目最高限价：【金额A】 万元") == "【金额A】万元"
+    # 07 形态：万元/元混合单位，首个匹配保留万元
+    assert _normalize_budget("投资额（如有）： 【金额A】万元；合同估算价（如有）： 【金额A】元") == "【金额A】万元"
+    # 无内部空白变体，字母覆盖到 G
+    assert _normalize_budget("本项目预算为人民币【金额G】万元") == "【金额G】万元"
+    # 数字金额回退口径保持不变
+    assert _normalize_budget("项目预算金额：300 万元、项目最高限价：300 万元") == "300万元"
+    assert _normalize_budget("人民币 50 元") == "50元"
+    # 假名与数字都无法匹配时回退 strip 原文；空串仍为空串
+    assert _normalize_budget("待定") == "待定"
+    assert _normalize_budget("") == ""
+
+
+# ---- T-070 提示词逐字契约、score_table 留白与版本升级（v6）----
+
+
+def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"  # T-083 再次 bump（v11→v12），当前版本在此锁定
+    doc = ParsedDocument(
+        doc_id="t070",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t070.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t070").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带新版本，旧提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t070_prompt_requires_verbatim_continuous_quote():
+    system = build_prompt([], "第三章 投标人须知", "正文")[0]["content"]
+    assert "连续子串" in system
+    assert ("禁止改写" in system) or ("不得改写" in system)
+    assert "不得拼接不相邻单元格" in system
+    # 逐字契约同时覆盖 source_quote 与 thresholds
+    assert "source_quote" in system
+    assert "thresholds" in system
+
+
+def test_t070_prompt_score_table_leave_empty_without_summary_table():
+    system = build_prompt([], "第四章 评标办法", "正文")[0]["content"]
+    # 无独立评分汇总表时必须留空，禁止把 factors 重复镜像进 score_table
+    assert "独立评分汇总表" in system
+    assert "空数组 []" in system
+
+# ---- T-073 修复 07 回归：evaluation.factors 细粒度与 score_table 大类汇总边界（v7）----
+
+
+def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"
+    doc = ParsedDocument(
+        doc_id="t073",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t073.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t073").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带当前版本（T-083 已 bump 至 v12），旧提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t073_prompt_requires_fine_grained_evaluation_factors():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # 评分办法的最细粒度评分项必须逐条进 factors，大类汇总分不得替代其下细项
+    assert "最细粒度评分项" in system
+    assert "不得用大类汇总分替代" in system
+    # 表格型评标办法的每个评分行也是 factor，不得因表格呈现而漏抽
+    assert "每个评分行" in system
+
+
+def test_t073_prompt_keeps_detail_table_out_of_score_table():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # 评标办法逐项明细表是 factors 的数据来源，不得整表搬进 score_table
+    assert "明细表" in system
+    assert "不得整表搬进 score_table" in system
+    # score_table 仅承接独立于评分明细之外的大类评分汇总/分值换算表
+    assert "大类评分汇总" in system
+    assert "分值换算表" in system
+
+
+def test_t073_prompt_verbatim_contract_must_not_raise_granularity():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # 逐字契约只约束引用保真，不得据此合并、省略评分细项或抬高抽取粒度
+    assert "抬高抽取粒度" in system
+    # v6 既有逐字契约必须保留，不弱化
+    assert "连续子串" in system
+    assert "不得拼接不相邻单元格" in system
+# ---- T-075 治理 contract_highlights 过抽：项目专用实质要点粒度契约（v8）----
+
+
+def test_t075_prompt_version_bumped_to_v8_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"
+    doc = ParsedDocument(
+        doc_id="t075",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t075.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t075").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t075_prompt_contract_highlights_source_boundary_special_vs_general():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 以专用合同条款/合同协议书等项目专属约定为主要来源
+    assert "专用合同条款" in system
+    assert "合同协议书" in system
+    # 通用合同条款/示范文本的模板条文不得逐条搬运
+    assert "通用合同条款" in system
+    assert "模板条文" in system
+
+
+def test_t075_prompt_contract_highlights_material_clause_criteria_and_exclusions():
+    system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
+    # 只抽项目专用的实质性合同要点
+    assert "实质性合同要点" in system
+    # 排除词语定义、无项目特定值的通用义务复述、未填值的模板空壳句
+    assert "词语定义" in system
+    assert "通用义务复述" in system
+    assert "空壳句" in system
+
+
+def test_t075_prompt_contract_highlights_dedup_and_leave_empty():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 同一要点重复出现（正文叙述与列表）合并为一条
+    assert "合并为一条" in system
+    # 无项目专用合同要点时给空数组，不得用模板条文凑数
+    assert "空数组 []" in system
+
+
+def test_t075_prompt_v7_rules_must_not_be_weakened():
+    system = build_prompt([], "第三章 评标办法（综合评估法）", "正文")[0]["content"]
+    # v7 的 factors 细粒度、score_table 边界与 v6 逐字契约必须原样保留
+    assert "最细粒度评分项" in system
+    assert "不得整表搬进 score_table" in system
+    assert "连续子串" in system
+    assert "不得拼接不相邻单元格" in system
+# ---- T-077 治理 contract_highlights 残留缺口：去重自检、合同章来源限定、项目特定硬约定（v9）----
+
+
+def test_t077_prompt_version_bumped_to_v9_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"
+    doc = ParsedDocument(
+        doc_id="t077",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t077.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t077").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t077_contract_highlights_limited_to_contract_chapters():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 仅从合同性章节抽取；投标人须知/格式/评标办法的签约总则不进本字段
+    assert "中标合同等合同性章节" in system
+    assert "投标人须知" in system
+    assert "不填入本字段" in system
+
+
+def test_t077_contract_highlights_dedup_self_check():
+    system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
+    # 同一法律事项先归并、只留信息最完整一条
+    assert "同一法律事项" in system
+    assert "信息最完整" in system
+    # 输出前自检，不得保留两条指向同一事项
+    assert "自检" in system
+    assert "不得保留两条" in system
+
+
+def test_t077_contract_hard_terms_vs_procedural_and_operational_exclusions():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 收紧为项目特定硬约定
+    assert "项目特定硬约定" in system
+    # 显式排除：程序性时限/审批流程、责任划分模板句、履约操作细节、未选争议备选项
+    assert "程序性时限" in system
+    assert "责任划分模板句" in system
+    assert "履约操作细节" in system
+    assert "未被选中的诉讼或仲裁备选项" in system
+    # 带明确天数的硬性交付/售后节点仍应抽取，防止误杀服务样本 gold
+    assert "硬性履约节点或违约触发条件" in system
+
+
+def test_t077_v8_rules_must_not_be_weakened():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # v8 的来源边界、要点判定、排除项与去重留白必须原样保留
+    assert "专用合同条款" in system
+    assert "通用合同条款" in system
+    assert "模板条文" in system
+    assert "实质性合同要点" in system
+    assert "词语定义" in system
+    assert "通用义务复述" in system
+    assert "空壳句" in system
+    assert "合并为一条" in system
+    assert "空数组 []" in system
+    # v7 评分字段边界与 v6 逐字契约同样不得弱化
+    assert "最细粒度评分项" in system
+    assert "不得整表搬进 score_table" in system
+    assert "连续子串" in system
+
+
+# ---- T-079 治理 07 contract 残留：程序模板强排除、数字保真、硬约定召回与来源加固（v10）----
+
+
+def test_t079_prompt_version_bumped_to_v10_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"
+    doc = ParsedDocument(
+        doc_id="t079",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t079.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t079").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t079_contract_programmatic_template_strong_exclusion():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 首要判定：只抽专用合同条款/合同协议书填入的本项目约定值
+    assert "首要判定" in system
+    # 通用合同条款里只规定流程天数的条文即使含数字也不抽
+    assert "流程天数" in system
+    # 07 实测残留反例（v9 仍被误抽的程序模板）
+    assert "测量基准" in system
+    assert "施工控制网" in system
+    assert "暂停复工" in system
+    assert "变更报价" in system
+
+
+def test_t079_contract_number_fidelity_no_borrowing():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 条目数值必须在来源句逐字定位，禁止从相邻条款/其他角色套用推测
+    assert "逐字定位" in system
+    assert "套用" in system
+    assert "角色自身条款" in system
+    # 数值无法逐字定位时不得编造
+    assert "不得编造" in system
+
+
+def test_t079_contract_hard_terms_recall_examples():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 安全生产费用比例、人员到岗/考勤与例会要求属应抽的项目特定硬约定
+    assert "安全生产费用" in system
+    assert "例会" in system
+
+
+def test_t079_contract_source_boundary_notice_examples():
+    system = build_prompt([], "第二章 投标人须知", "正文")[0]["content"]
+    # 中标通知书限期订合同、拒签/弃标保证金后果属投标人须知，即使含天数比例也不填本字段
+    assert "中标通知书" in system
+    assert "拒签" in system
+
+
+def test_t079_v9_rules_must_not_be_weakened():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # v9 来源限定/去重自检/硬约定与排除项原样保留
+    assert "中标合同等合同性章节" in system
+    assert "同一法律事项" in system
+    assert "不得保留两条" in system
+    assert "项目特定硬约定" in system
+    assert "程序性时限" in system
+    assert "责任划分模板句" in system
+    assert "未被选中的诉讼或仲裁备选项" in system
+    assert "硬性履约节点或违约触发条件" in system
+    # v8 粒度契约
+    assert "实质性合同要点" in system
+    assert "空壳句" in system
+    assert "空数组 []" in system
+    # v7/v6 评分字段边界与逐字契约
+    assert "最细粒度评分项" in system
+    assert "不得整表搬进 score_table" in system
+    assert "连续子串" in system
+
+
+# ---- T-080 治理 05 空白模板零召回：未填空白句强排除、已填专用条款优先、指引句排除（v11）----
+
+
+def test_t080_prompt_version_bumped_to_v11_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"
+    doc = ParsedDocument(
+        doc_id="t080",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t080.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t080").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t080_contract_blank_template_strong_exclusion():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 含未填数值/期限空位的空白模板句一律不抽
+    assert "空白模板" in system
+    assert "空白占位" in system
+    assert "元（大写）" in system
+    # 输出前再逐条检查，命中空白占位的条目直接删除
+    assert "直接删除" in system
+
+
+def test_t080_contract_filled_special_clause_preferred():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 同一事项通用条款空白、专用条款已填值时，只抽专用条款的已填值约定
+    assert "已填值" in system
+    assert "专用条款中已填" in system
+
+
+def test_t080_contract_pointer_sentence_excluded():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 仅指向其他章节、本身无实质约定的指引句不抽（含争议解决占位行）
+    assert "指引句" in system
+    assert "见合同条款专用部分" in system
+
+
+def test_t080_v10_rules_must_not_be_weakened():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # v10 四组规则原样保留
+    assert "首要判定" in system
+    assert "逐字定位" in system
+    assert "角色自身条款" in system
+    assert "安全生产费用" in system
+    assert "中标通知书" in system
+    # v9/v8 关键契约
+    assert "项目特定硬约定" in system
+    assert "同一法律事项" in system
+    assert "实质性合同要点" in system
+    assert "空数组 []" in system
+    # v7/v6 评分字段边界与逐字契约
+    assert "最细粒度评分项" in system
+    assert "连续子串" in system
+# ---- T-083 治理 05 合同零召回根因：空白专用部分兜底、跨章合同要点召回与实测反例（v12）----
+
+
+def test_t083_prompt_version_bumped_to_v12_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"
+    doc = ParsedDocument(
+        doc_id="t083",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t083.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t083").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v12，v11 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t083_blank_special_part_fallback():
+    system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
+    # 专用合同条款整体为未填值空白模板时，通用部分中的已填值硬约定仍应抽取
+    assert "整体为未填值的空白模板" in system
+    assert "而非其处于专用还是通用部分" in system
+    assert "已填值条款仍" in system
+    # 空白模板的强排除规则不能被兜底放宽
+    assert "空白模板" in system and "直接删除" in system
+
+
+def test_t083_cross_chapter_contract_recall():
+    system = build_prompt([], "第五章 采购需求", "正文")[0]["content"]
+    # 采购需求/技术要求等非合同章节里的付款节点、违约、质保条款同样入 contract.highlights
+    assert "非合同章节" in system
+    assert "同样填入 contract.highlights" in system
+
+
+def test_t083_dispute_anti_examples_from_sample_05():
+    system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
+    # 05 实测：指引句与两个未选定争议备选项均不抽
+    assert "本项目选择解决方式：见合同条款专用部分。" in system
+    assert "贸易仲裁委员会" in system
+
+
+def test_t083_role_number_anti_example_from_sample_07():
+    system = build_prompt([], "第六章 合同条款", "正文")[0]["content"]
+    # 07 实测：项目经理 21 天不得套用到技术负责人（该角色自身条款为 15 天）
+    assert "21 天" in system and "15 天" in system
+    assert "项目经理" in system and "技术负责人" in system
+
+
+def test_t083_v11_rules_must_not_be_weakened():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # v11 三组规则原样保留
+    assert "空白模板" in system
+    assert "直接删除" in system
+    assert "指引句" in system
+    assert "专用条款中已填" in system
+    # v10 四组规则原样保留
+    assert "首要判定" in system
+    assert "逐字定位" in system
+    assert "角色自身条款" in system
+    assert "安全生产费用" in system
+    assert "中标通知书" in system
+    # v9/v8 关键契约
+    assert "项目特定硬约定" in system
+    assert "同一法律事项" in system
+    assert "实质性合同要点" in system
+    assert "空数组 []" in system
+    # v7/v6 评分字段边界与逐字契约
+    assert "最细粒度评分项" in system
+    assert "连续子串" in system

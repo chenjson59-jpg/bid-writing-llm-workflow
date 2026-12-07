@@ -16,7 +16,12 @@ from typing import Any, Protocol
 
 from src.config import settings
 from src.errors import ExtractError
-from src.extraction.prompts import PROMPT_VERSION, build_prompt, focus_for_chapter
+from src.extraction.prompts import (
+    PROMPT_VERSION,
+    build_prompt,
+    focus_for_chapter,
+    is_bid_format_breadcrumb,
+)
 from src.extraction.schema import (
     TenderDocument,
     normalize_chapter_extraction,
@@ -330,7 +335,7 @@ def _format_title_key(title: str) -> str:
 
 
 def _scan_bid_format_titles(text: str) -> list[dict[str, Any]]:
-    """从「投标文件格式」章节正文扫描独立模板标题。
+    """从投标格式章节（投标文件格式/投标材料格式等）正文扫描独立模板标题。
 
     模型对长章节常只概括出 1 条，这里按模板标题行确定性补齐，
     保证格式条目与原文模板数量一致。
@@ -362,8 +367,7 @@ def _drop_misplaced_bid_format(
     partials: list[dict[str, Any]], path: list[str], title: str
 ) -> list[dict[str, Any]]:
     """非投标格式章节中误填的 `bid_format.items` 清空，避免资格条款变成格式章节。"""
-    breadcrumb = " ".join([*path, title])
-    if focus_for_chapter(path, title) == "bid_format" or "投标文件格式" in breadcrumb:
+    if focus_for_chapter(path, title) == "bid_format" or is_bid_format_breadcrumb(path, title):
         return partials
     for partial in partials:
         block = partial.get("bid_format")
@@ -377,10 +381,10 @@ def _ensure_bid_format_items(
 ) -> list[dict[str, Any]]:
     """投标格式补齐（docs/algorithms.md 6.8）：空白模板按标题兜底，再从正文扫描模板。
 
-    条件：章节路径含「投标文件格式」。返回新列表（深拷贝首个元素），
-    不改动传入对象。
+    条件：章节面包屑命中 BID_FORMAT_KEYWORDS（含「投标文件格式」与货物类常见的
+    「投标材料格式」，T-068）。返回新列表（深拷贝首个元素），不改动传入对象。
     """
-    if "投标文件格式" not in " ".join([*path, title]):
+    if not is_bid_format_breadcrumb(path, title):
         return partials
 
     scanned = _scan_bid_format_titles(text)
@@ -405,13 +409,25 @@ def _ensure_bid_format_items(
 
 
 _BUDGET_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*(万元|元)")
+#: 脱敏假名金额（eval/desensitize.py 生成的【金额X】，X 为一个或多个大写字母，
+#: 26 个以上时为 AA、AB…）；与数字金额走同一「取首个金额+单位」契约（T-069）。
+_BUDGET_PSEUDONYM_RE = re.compile(r"(【金额[A-Z]+】)\s*(万元|元)")
 
 
 def _normalize_budget(value: Any) -> str:
-    """预算金额归一：从「项目预算金额：300 万元、最高限价：300 万元」取「300万元」。"""
+    """预算金额归一：取首个「金额+单位」，剥离字段标签与多单元格拼接文本。
+
+    数字金额（「项目预算金额：300 万元、最高限价：300 万元」→「300万元」）与脱敏
+    假名金额（「预算金额：【金额A】 万元；最高限价：【金额B】 万元」→「【金额A】万元」，
+    T-069）均只保留首个匹配；假名优先以避免同串中的评分数字误命中；两者都不匹配时
+    回退 strip 后原文。
+    """
     text = str(value or "").strip()
     if not text:
         return ""
+    pseudonym = _BUDGET_PSEUDONYM_RE.search(text)
+    if pseudonym:
+        return f"{pseudonym.group(1)}{pseudonym.group(2)}"
     match = _BUDGET_RE.search(text)
     if not match:
         return text
