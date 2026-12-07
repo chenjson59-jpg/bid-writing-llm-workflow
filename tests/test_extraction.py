@@ -1,6 +1,7 @@
 """结构化抽取（A9–A14）测试。"""
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -16,11 +17,15 @@ from src.extraction.extractor import (
     _ensure_bid_format_items,
     _extract_unit,
     _normalize_budget,
+    backfill_contract_highlights,
     build_units,
+    detect_blank_special_contract,
+    drop_role_day_conflicts,
     ground_check,
     merge_dict,
     merge_list,
     merge_partials,
+    run_extraction,
 )
 from src.extraction.prompts import PROMPT_VERSION, build_prompt, focus_for_chapter
 from src.extraction.schema import (
@@ -505,7 +510,7 @@ def test_t069_normalize_pseudonym_budget():
 
 
 def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v12"  # T-083 再次 bump（v11→v12），当前版本在此锁定
+    assert PROMPT_VERSION == "v13"  # T-085 再次 bump（v12→v13），当前版本在此锁定
     doc = ParsedDocument(
         doc_id="t070",
         doc_type="tender_file",
@@ -527,7 +532,7 @@ def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
         markdown="正文",
     )
     # 缓存标签携带新版本，旧提示词产物自然失效（A10/A13）
-    assert "|v12|" in _cache_tag(doc)
+    assert "|v13|" in _cache_tag(doc)
 
 
 def test_t070_prompt_requires_verbatim_continuous_quote():
@@ -550,7 +555,7 @@ def test_t070_prompt_score_table_leave_empty_without_summary_table():
 
 
 def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v12"
+    assert PROMPT_VERSION == "v13"
     doc = ParsedDocument(
         doc_id="t073",
         doc_type="tender_file",
@@ -571,8 +576,8 @@ def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带当前版本（T-083 已 bump 至 v12），旧提示词产物自然失效（A10/A13）
-    assert "|v12|" in _cache_tag(doc)
+    # 缓存标签携带当前版本（T-085 已 bump 至 v13），旧提示词产物自然失效（A10/A13）
+    assert "|v13|" in _cache_tag(doc)
 
 
 def test_t073_prompt_requires_fine_grained_evaluation_factors():
@@ -605,7 +610,7 @@ def test_t073_prompt_verbatim_contract_must_not_raise_granularity():
 
 
 def test_t075_prompt_version_bumped_to_v8_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v12"
+    assert PROMPT_VERSION == "v13"
     doc = ParsedDocument(
         doc_id="t075",
         doc_type="tender_file",
@@ -626,8 +631,8 @@ def test_t075_prompt_version_bumped_to_v8_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
-    assert "|v12|" in _cache_tag(doc)
+    # 缓存标签携带 v13，v10 提示词产物自然失效（A10/A13）
+    assert "|v13|" in _cache_tag(doc)
 
 
 def test_t075_prompt_contract_highlights_source_boundary_special_vs_general():
@@ -669,7 +674,7 @@ def test_t075_prompt_v7_rules_must_not_be_weakened():
 
 
 def test_t077_prompt_version_bumped_to_v9_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v12"
+    assert PROMPT_VERSION == "v13"
     doc = ParsedDocument(
         doc_id="t077",
         doc_type="tender_file",
@@ -690,8 +695,8 @@ def test_t077_prompt_version_bumped_to_v9_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
-    assert "|v12|" in _cache_tag(doc)
+    # 缓存标签携带 v13，v10 提示词产物自然失效（A10/A13）
+    assert "|v13|" in _cache_tag(doc)
 
 
 def test_t077_contract_highlights_limited_to_contract_chapters():
@@ -747,7 +752,7 @@ def test_t077_v8_rules_must_not_be_weakened():
 
 
 def test_t079_prompt_version_bumped_to_v10_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v12"
+    assert PROMPT_VERSION == "v13"
     doc = ParsedDocument(
         doc_id="t079",
         doc_type="tender_file",
@@ -768,8 +773,8 @@ def test_t079_prompt_version_bumped_to_v10_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
-    assert "|v12|" in _cache_tag(doc)
+    # 缓存标签携带 v13，v10 提示词产物自然失效（A10/A13）
+    assert "|v13|" in _cache_tag(doc)
 
 
 def test_t079_contract_programmatic_template_strong_exclusion():
@@ -834,7 +839,7 @@ def test_t079_v9_rules_must_not_be_weakened():
 
 
 def test_t080_prompt_version_bumped_to_v11_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v12"
+    assert PROMPT_VERSION == "v13"
     doc = ParsedDocument(
         doc_id="t080",
         doc_type="tender_file",
@@ -855,8 +860,8 @@ def test_t080_prompt_version_bumped_to_v11_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
-    assert "|v12|" in _cache_tag(doc)
+    # 缓存标签携带 v13，v10 提示词产物自然失效（A10/A13）
+    assert "|v13|" in _cache_tag(doc)
 
 
 def test_t080_contract_blank_template_strong_exclusion():
@@ -903,7 +908,7 @@ def test_t080_v10_rules_must_not_be_weakened():
 
 
 def test_t083_prompt_version_bumped_to_v12_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v12"
+    assert PROMPT_VERSION == "v13"
     doc = ParsedDocument(
         doc_id="t083",
         doc_type="tender_file",
@@ -924,17 +929,17 @@ def test_t083_prompt_version_bumped_to_v12_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v12，v11 提示词产物自然失效（A10/A13）
-    assert "|v12|" in _cache_tag(doc)
+    # 缓存标签携带 v13，v11 提示词产物自然失效（A10/A13）
+    assert "|v13|" in _cache_tag(doc)
 
 
-def test_t083_blank_special_part_fallback():
+def test_t083_blank_special_part_fallback_moved_to_deterministic_t085():
+    # T-085：v12 规则 A 提示词段实测遵从失败且引发 04/06/07 过抽，已从提示词删除，
+    # 空白专用部分兜底改由 extractor 确定性后置处理承接（见本文件 T-085 分区）。
     system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
-    # 专用合同条款整体为未填值空白模板时，通用部分中的已填值硬约定仍应抽取
-    assert "整体为未填值的空白模板" in system
-    assert "而非其处于专用还是通用部分" in system
-    assert "已填值条款仍" in system
-    # 空白模板的强排除规则不能被兜底放宽
+    assert "整体为未填值的空白模板" not in system
+    assert "而非其处于专用还是通用部分" not in system
+    # 空白模板强排除等历史规则不弱化
     assert "空白模板" in system and "直接删除" in system
 
 
@@ -980,3 +985,243 @@ def test_t083_v11_rules_must_not_be_weakened():
     # v7/v6 评分字段边界与逐字契约
     assert "最细粒度评分项" in system
     assert "连续子串" in system
+# ---- T-085 v13：规则 A 确定性后置补条、工程量清单跨章召回、角色天数冲突过滤（离线 TDD）----
+
+
+def test_t085_prompt_version_bumped_to_v13_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v13"
+    doc = ParsedDocument(
+        doc_id="t085",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t085.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t085").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v13，v12 提示词产物自然失效（A10/A13）
+    assert "|v13|" in _cache_tag(doc)
+
+
+def test_t085_rule_b_cross_chapter_recall_covers_bill_of_quantities():
+    system = build_prompt([], "第五章 工程量清单", "正文")[0]["content"]
+    # 规则 B 跨章合同要点召回扩到工程量清单（含清单计价说明），治 07 G10 安全费 2% 漏抽
+    assert "工程量清单（含清单计价说明）" in system
+    assert "同样填入 contract.highlights" in system
+
+
+def test_t085_rule_d_role_pairing_self_check_wording():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # 输出前角色-数值配对自检；07 实测反例保留
+    assert "同一角色若出现两个不同天数" in system
+    assert "21 天" in system and "15 天" in system
+    assert "项目经理" in system and "技术负责人" in system
+
+
+# 空白专用合同条款合成文本：13 个空白槽、0 个已填数值
+_T085_BLANK_SPECIAL = (
+    "合同条款专用部分\n"
+    "三、合同价格\n合同总金额为人民币\n元（大写）：\n元（小写）。\n"
+    "四、付款方式\n支付合同总金额的\n，即人民币\n元（大写）：\n元（小写）；\n"
+    "六、质量标准\n补足或更换的货物应在签署货损证明之日起\n日内运达甲方指定地点。\n"
+    "七、技术服务和保修责任\n质量保修期为验收证书签署之日起\n个月。\n"
+    "乙方在接到通知后\n小时内予以答复，每周\n天\n小时提供服务。\n"
+    "八、违约责任\n每逾期一天按每天\n‰的比例支付违约金，累计不超过合同总金额的\n%；\n"
+    "上述逾期超过\n天且未交货的，甲方有权解除合同。\n"
+    "九、履约保证金\n收到中标通知书后\n个工作日内提供合同总价\n%的履约保证金。\n"
+)
+
+# 已填值专用合同条款合成文本：13 个已填数值、0 个空白槽
+_T085_FILLED_SPECIAL = (
+    "合同条款专用部分\n"
+    "合同总金额为人民币300 万元，履约保证金为合同总价的3%。\n"
+    "质量保修期为验收证书签署之日起72 个月。\n"
+    "乙方在接到通知后4 小时内予以答复，每周5 天8 小时提供服务。\n"
+    "每逾期一天按每天0.5 ‰支付违约金，累计不超过合同总金额的10%；逾期超过20 天有权解除。\n"
+    "收到中标通知书后5 个工作日内提供履约保证金，预付款30%、到货款30%、验收款20%。\n"
+)
+
+_T085_GENERAL = (
+    "合同条款通用部分\n"
+    "6.\n若发生延期交货或延期付款情形之外的任何违约时，违约方在接到对方通知时，\n"
+    "均应当就每一项违约向对方支付相当于合同金额5%的违约金。\n"
+    "（2）\n若货物为假冒伪劣产品，乙方应按照合同总金额的2 倍向甲方支付惩罚性赔偿金，"
+    "若该赔偿不足应补足。\n"
+    "（3）\n如乙方在合同规定的交货日期后10 天内仍未能交货，则视为乙方不能交货，"
+    "甲方有权解除合同。\n"
+    "付款比例、金额见合同条款专用部分。\n"
+    "中标供应商在收到中标通知书后\n个工作日内以信汇方式提交履约担保。\n"
+)
+
+
+def test_t085_detect_blank_special_contract_three_states():
+    blank_units = [Unit("第六章 中标合同", [], _T085_BLANK_SPECIAL + _T085_GENERAL)]
+    assert detect_blank_special_contract(blank_units) is True
+
+    filled_units = [Unit("第六章 中标合同", [], _T085_FILLED_SPECIAL + _T085_GENERAL)]
+    assert detect_blank_special_contract(filled_units) is False
+
+    no_marker_units = [Unit("第四章 服务合同", [], "甲方应于10 日内付款，违约金5%。")]
+    assert detect_blank_special_contract(no_marker_units) is False
+
+    # 非 contract 焦点单元不参与检测
+    basic_units = [Unit("第一章 招标公告", [], _T085_BLANK_SPECIAL)]
+    assert detect_blank_special_contract(basic_units) is False
+
+
+def test_t085_backfill_appends_verbatim_hard_clauses_only_when_triggered():
+    units = [Unit("第六章 中标合同", [], _T085_BLANK_SPECIAL + _T085_GENERAL)]
+    out = backfill_contract_highlights(units, [])
+    full_text = units[0].text
+    # 三条硬约定句（5% 违约金 / 2 倍赔偿 / 10 天解除），指引句与空白句排除
+    assert len(out) == 3
+    assert all(isinstance(item, str) and item in full_text for item in out)
+    assert any("5%的违约金" in item for item in out)
+    assert any("2 倍" in item and "惩罚性赔偿金" in item for item in out)
+    assert any("10 天" in item and "解除合同" in item for item in out)
+    assert not any("见合同条款专用部分" in item for item in out)
+
+
+def test_t085_backfill_dedups_existing_highlight_by_normalized_containment():
+    units = [Unit("第六章 中标合同", [], _T085_BLANK_SPECIAL + _T085_GENERAL)]
+    existing = ["均应当就每一项违约向对方支付相当于合同金额5%的违约金。"]
+    out = backfill_contract_highlights(units, existing)
+    assert existing[0] in out
+    # 候选长句与既有条目归一化重叠 -> 不重复追加
+    assert sum("5%的违约金" in item for item in out) == 1
+    assert len(out) == 3  # 既有 1 条 + 另两条候选
+
+
+def test_t085_backfill_no_trigger_returns_existing_unchanged():
+    units = [Unit("第六章 中标合同", [], _T085_FILLED_SPECIAL + _T085_GENERAL)]
+    existing = ["已有约定30%。"]
+    assert backfill_contract_highlights(units, existing) == existing
+
+
+def test_t085_backfill_respects_item_cap():
+    sentences = "".join(f"乙方违约应支付合同金额{i}%的违约金。" for i in range(1, 16))
+    units = [Unit("第六章 中标合同", [], _T085_BLANK_SPECIAL + "合同条款通用部分\n" + sentences)]
+    out = backfill_contract_highlights(units, [])
+    assert len(out) == 10
+
+
+def test_t085_drop_role_day_conflicts_cross_role_collision():
+    items = [
+        "项目经理每月在现场工作天数不得少于21 天，发包人将根据考勤记录考评。",
+        "技术负责人每月在现场工作天数不得少于21 天，发包人将根据考勤记录考评。",
+        "投标文件中明确的技术负责人在项目施工期间每月在现场工作天数不得少15 天且例会必须参加。",
+    ]
+    out = drop_role_day_conflicts(items)
+    # 技术负责人 21 天与项目经理撞数 -> 丢弃套用条；15 天自身条款保留
+    assert items[0] in out and items[2] in out
+    assert items[1] not in out
+    assert len(out) == 2
+
+
+def test_t085_drop_role_day_conflicts_no_conflict_unchanged():
+    items = [
+        "项目经理每月在现场工作天数不得少于21 天。",
+        "安全管理人员(专职安全生产管理人员)每月在现场工作天数不得少于21 天。",
+    ]
+    # 每个角色仅一个天数，角色内无冲突 -> 原样保留
+    assert drop_role_day_conflicts(items) == items
+
+
+def test_t085_drop_role_day_conflicts_ambiguous_dual_day_both_dropped():
+    # 同角色两个天数且都不与其他角色撞数 -> 无法裁决，保守双弃
+    items = [
+        "技术负责人每月在现场工作天数不得少于21 天的安排。",
+        "技术负责人每月在现场工作天数不得少于15 天的安排。",
+    ]
+    assert drop_role_day_conflicts(items) == []
+
+
+def test_t085_drop_role_day_conflicts_keeps_non_role_items_and_input():
+    items = [
+        "工程预付款的总金额为签约合同价的30%，一次性支付给承包人。",
+        "缺陷责任期（工程质量保修期）：壹年。",
+    ]
+    snapshot = list(items)
+    assert drop_role_day_conflicts(items) == items
+    assert items == snapshot  # 不修改入参
+
+
+class _T085EmptyContractCaller:
+    """每个单元都返回空 contract 的脚本化 caller。"""
+
+    def generate(self, messages, json_mode):
+        return {
+            "content": json.dumps({"contract": {"highlights": []}}),
+            "finish_reason": "stop",
+            "json_mode_used": True,
+        }
+
+
+def _t085_parsed_doc(doc_id: str, text: str, tmp_path: Path) -> ParsedDocument:
+    entries = [TocEntry(level=1, title="第六章 中标合同", page=1, page_end=2)]
+    sections = [
+        Section(
+            index=0,
+            level=1,
+            number="第六章",
+            title="第六章 中标合同",
+            path=[],
+            page_start=1,
+            page_end=2,
+            text=text,
+        )
+    ]
+    return ParsedDocument(
+        doc_id=doc_id,
+        doc_type="tender_file",
+        parser="local",
+        source_name=f"{doc_id}.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        source_bytes=len(text.encode("utf-8")),
+        pages=2,
+        toc=entries,
+        sections=sections,
+        images=[],
+        warnings=[],
+        artifacts_dir=str(tmp_path),
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown=text,
+    )
+
+
+def test_t085_run_extraction_backfills_blank_special_and_keeps_filled_clean(tmp_path):
+    # 空白专用部分：模型零产出时确定性补条在编排层生效
+    blank_doc = _t085_parsed_doc(
+        "t085-blank", _T085_BLANK_SPECIAL + _T085_GENERAL, tmp_path / "blank"
+    )
+    blank_result = run_extraction(
+        blank_doc, caller=_T085EmptyContractCaller(),
+        output_dir=tmp_path / "blank", force=True,
+    )
+    assert len(blank_result.contract_highlights) == 3
+    assert all(item in blank_doc.markdown for item in blank_result.contract_highlights)
+
+    # 已填专用部分：零污染，不触发补条
+    filled_doc = _t085_parsed_doc(
+        "t085-filled", _T085_FILLED_SPECIAL + _T085_GENERAL, tmp_path / "filled"
+    )
+    filled_result = run_extraction(
+        filled_doc, caller=_T085EmptyContractCaller(),
+        output_dir=tmp_path / "filled", force=True,
+    )
+    assert filled_result.contract_highlights == []

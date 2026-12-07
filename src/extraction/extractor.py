@@ -495,6 +495,163 @@ def ground_check(doc: dict[str, Any], full_text: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# T-085 contract_highlights 确定性后置处理（提示词 v13 配套）
+# ---------------------------------------------------------------------------
+
+_SPECIAL_CONTRACT_MARKERS = ("合同条款专用部分", "专用合同条款")
+_GENERAL_CONTRACT_MARKERS = ("合同条款通用部分", "通用合同条款")
+
+#: 空白槽：无数字相邻的比例/期限/份数占位（含「元（大写）/元（小写）」模板）
+_BLANK_SLOT_RE = re.compile(
+    r"元（大写）|元（小写）"
+    # 比例符号留白（如「总金额的\n%」）；数字与符号间有空格的已填值（0.5 ‰）不算空白
+    r"|(?<![0-9０-９\s])\s*[%‰]"
+    # 期限单位留白：空白模板中单位前必有换行/空格（「超过\n天」），
+    # 从而排除已填值（21 天）与「每天/一天」等无空白词组
+    r"|(?<![0-9０-９])\s+(?:个?工作日|个月|小时|天)"
+)
+#: 已填数值（宽口径，用于空白专用部分检测）
+_FILLED_NUM_RE = re.compile(
+    r"[0-9０-９]+(?:\.[0-9]+)?\s*"
+    r"(?:%|‰|万元|元|个工作日|工作日|个月|小时|天|日|份|倍)"
+)
+#: 硬约定数值（候选句扫描口径，排除裸「日/份」噪声）
+_HARD_VALUE_RE = re.compile(
+    r"[0-9０-９]+(?:\.[0-9]+)?\s*"
+    r"(?:%|‰|万元|元|个?工作日|个月|小时|天|倍)"
+)
+_HARD_AGREEMENT_KW_RE = re.compile(r"违约金|赔偿金|解除合同|保修|质保|更换|维修|退货|验收")
+_GUIDANCE_RE = re.compile(r"见合同条款专用部分|详见专用|详见合同条款|具体见合同条款|具体时间见")
+_ROLE_DAY_RE = re.compile(
+    r"(项目经理|技术负责人|安全管理人员|质量管理人员|项目总监|总监理工程师)"
+    r"[^。；\n]{0,40}?不得少(?:于)?\s*([0-9]+)\s*天"
+)
+
+_BLANK_SPECIAL_MIN_SLOTS = 10
+_BLANK_SPECIAL_MAX_FILLED = 2
+_BLANK_SPECIAL_MAX_RATIO = 0.15
+_BACKFILL_MIN_LEN = 10
+_BACKFILL_MAX_LEN = 320
+_BACKFILL_MAX_ITEMS = 10
+
+
+def _contract_focus_text(units: list[Unit]) -> str:
+    """拼接 contract 焦点单元文本。"""
+    return "\n".join(
+        unit.text
+        for unit in units
+        if focus_for_chapter(unit.path, unit.title) == "contract"
+    )
+
+
+def _special_general_contract_spans(
+    text: str,
+) -> tuple[str, str] | tuple[None, None]:
+    """切出专用/通用合同条款文本段（货物类专用在前，工程类通用在前）。"""
+    special_marker = next(
+        (marker for marker in _SPECIAL_CONTRACT_MARKERS if marker in text), None
+    )
+    if not special_marker:
+        return None, None
+    general_marker = next(
+        (marker for marker in _GENERAL_CONTRACT_MARKERS if marker in text), None
+    )
+    special_index = text.find(special_marker)
+    general_index = text.find(general_marker) if general_marker else -1
+    if general_index > special_index:
+        return text[special_index:general_index], text[general_index:]
+    return (
+        text[special_index:],
+        text[:special_index] if general_index >= 0 else "",
+    )
+
+
+def detect_blank_special_contract(units: list[Unit]) -> bool:
+    """专用合同条款整体为未填值空白模板时返回 True（T-085 补条触发条件）。"""
+    special, _ = _special_general_contract_spans(_contract_focus_text(units))
+    if not special:
+        return False
+    blank = len(_BLANK_SLOT_RE.findall(special))
+    filled = len(_FILLED_NUM_RE.findall(special))
+    return (
+        blank >= _BLANK_SPECIAL_MIN_SLOTS
+        and filled <= _BLANK_SPECIAL_MAX_FILLED
+        and filled / blank <= _BLANK_SPECIAL_MAX_RATIO
+    )
+
+
+def backfill_contract_highlights(
+    units: list[Unit], highlights: list[str]
+) -> list[str]:
+    """空白专用部分命中时，从通用合同条款确定性补条（逐字锚定，T-085）。"""
+    result = list(highlights)
+    if not detect_blank_special_contract(units):
+        return result
+    _, general = _special_general_contract_spans(_contract_focus_text(units))
+    if not general:
+        return result
+    full_text = "\n".join(unit.text for unit in units)
+    seen_norm = [_normalize_for_ground(item) for item in result]
+    added = 0
+    for raw in re.split(r"(?<=。)", general):
+        if added >= _BACKFILL_MAX_ITEMS:
+            break
+        sentence = raw.strip()
+        if not (_BACKFILL_MIN_LEN <= len(sentence) <= _BACKFILL_MAX_LEN):
+            continue
+        if not _HARD_VALUE_RE.search(sentence):
+            continue
+        if not _HARD_AGREEMENT_KW_RE.search(sentence):
+            continue
+        if _BLANK_SLOT_RE.search(sentence):
+            continue
+        if _GUIDANCE_RE.search(sentence):
+            continue
+        if sentence not in full_text:  # 逐字锚定自检
+            continue
+        normalized = _normalize_for_ground(sentence)
+        if any(
+            normalized in existing or existing in normalized for existing in seen_norm
+        ):
+            continue
+        result.append(sentence)
+        seen_norm.append(normalized)
+        added += 1
+    return result
+
+
+def drop_role_day_conflicts(highlights: list[str]) -> list[str]:
+    """同角色多个到岗天数：跨角色撞数弃套用条，无外部锚点保守双弃（T-085）。"""
+    role_day_index: dict[str, dict[str, list[int]]] = {}
+    for index, item in enumerate(highlights):
+        for role, day in _ROLE_DAY_RE.findall(item):
+            role_day_index.setdefault(role, {}).setdefault(day, []).append(index)
+
+    dropped: set[int] = set()
+    for role, days_map in role_day_index.items():
+        if len(days_map) <= 1:
+            continue
+        other_role_days = {
+            day
+            for other_role, other_days in role_day_index.items()
+            if other_role != role
+            for day in other_days
+        }
+        for day, indexes in days_map.items():
+            if day in other_role_days:
+                dropped.update(indexes)
+        remaining = {
+            day: indexes
+            for day, indexes in days_map.items()
+            if not any(i in dropped for i in indexes)
+        }
+        if len(remaining) > 1:
+            for indexes in remaining.values():
+                dropped.update(indexes)
+    return [item for index, item in enumerate(highlights) if index not in dropped]
+
+
+# ---------------------------------------------------------------------------
 # 编排：缓存 + 遍历 + 合并 + 核对 + 落盘
 # ---------------------------------------------------------------------------
 
@@ -603,6 +760,13 @@ def run_extraction(
         raise ExtractError("所有抽取单元均失败")
 
     merged = merge_partials(partials)
+    # T-085：contract_highlights 确定性后置处理（角色天数冲突过滤 + 空白专用部分补条）
+    contract_block = merged.setdefault("contract", {})
+    contract_highlights = drop_role_day_conflicts(
+        contract_block.get("highlights", [])
+    )
+    contract_highlights = backfill_contract_highlights(units, contract_highlights)
+    contract_block["highlights"] = contract_highlights
     flat = _flatten(merged)
     ungrounded = ground_check(flat, _full_text(doc))
 
