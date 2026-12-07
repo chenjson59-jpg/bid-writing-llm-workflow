@@ -36,6 +36,7 @@ from eval.harness.writing_runner import (
     WritingCaller,
     WritingSample,
     execute_arm,
+    load_writing_sample,
 )
 from eval.harness.writing_runner import (
     main as writing_main,
@@ -43,6 +44,7 @@ from eval.harness.writing_runner import (
 from eval.harness.writing_runner import (
     run_real as writing_run_real,
 )
+from src.bid_writer.assembly import assemble_markdown
 from src.bid_writer.schema import BidderProfile
 from src.config import REPO_ROOT
 from src.extraction.schema import TenderDocument
@@ -591,3 +593,130 @@ def test_ci_workflow_never_enables_real_mode():
     content = ci_path.read_text(encoding="utf-8")
     assert "--real" not in content
     assert REAL_CALLER_ENV not in content
+
+# ---------------------------------------------------------------------------
+# 9. T-089 正文导出（emit_text，默认关闭；全程脚本 caller，零网络）
+# ---------------------------------------------------------------------------
+
+def test_writing_run_real_emits_text_artifacts(tmp_path):
+    datasets = tmp_path / "datasets"
+    sample_dir = _write_writing_dataset(datasets)
+    run_dir = tmp_path / "runs"
+    clock = datetime(2026, 1, 5, tzinfo=UTC)
+
+    report = writing_run_real(
+        datasets,
+        run_dir=run_dir,
+        caller_factory=lambda sample: WritingCaller(sample.fixtures),
+        emit_text=True,
+        clock=clock,
+    )
+    sample = load_writing_sample(sample_dir)
+    sample_report = report["samples"][0]
+    assert sample_report["smoke_passed"] is True
+
+    for arm in ARMS:
+        arm_dir = run_dir / "mini" / arm
+        document = arm_dir / "document.md"
+        assert document.is_file()
+
+        # 与生产组装函数在同一固定时钟下的输出逐字节相等
+        projected, _report_obj, drafts = execute_arm(
+            sample,
+            arm,
+            caller_factory=lambda fixtures: WritingCaller(fixtures),
+            return_artifacts=True,
+        )
+        expected_doc = assemble_markdown(
+            sample.tender.project_name,
+            sample.profile.company_name,
+            drafts,
+            "2026-01-05",
+        )
+        assert document.read_text(encoding="utf-8") == expected_doc
+        assert "测试采购项目" in expected_doc and "**日期：2026-01-05**" in expected_doc
+
+        section_files = sorted((arm_dir / "sections").glob("*.md"))
+        assert len(section_files) == len(drafts) == len(projected["sections"])
+        for draft, section_file in zip(drafts, section_files):
+            expected_name = f"{draft.plan.order:02d}_{draft.plan.id}.md"
+            assert section_file.name == expected_name
+            expected_body = f"## {draft.plan.title}\n\n{draft.markdown.strip()}\n"
+            assert section_file.read_text(encoding="utf-8") == expected_body
+
+        text_artifacts = sample_report["arms"][arm]["text_artifacts"]
+        expected_sections = [
+            f"mini/{arm}/sections/{d.plan.order:02d}_{d.plan.id}.md" for d in drafts
+        ]
+        assert text_artifacts == {
+            "document": f"mini/{arm}/document.md",
+            "sections": expected_sections,
+        }
+        for rel in [text_artifacts["document"], *text_artifacts["sections"]]:
+            assert (run_dir / rel).is_file()
+
+
+def test_writing_run_real_default_emits_no_text(tmp_path):
+    datasets = tmp_path / "datasets"
+    _write_writing_dataset(datasets)
+    run_dir = tmp_path / "runs"
+
+    report = writing_run_real(
+        datasets,
+        run_dir=run_dir,
+        caller_factory=lambda sample: WritingCaller(sample.fixtures),
+    )
+    sample_report = report["samples"][0]
+    for arm in ARMS:
+        assert not (run_dir / "mini" / arm).exists()
+        assert not list(run_dir.rglob("document.md"))
+        assert "text_artifacts" not in sample_report["arms"][arm]
+        assert (run_dir / "mini" / f"{arm}.metrics.json").is_file()
+
+
+def test_execute_arm_return_artifacts_toggle():
+    sample = _make_writing_sample()
+    projected, report_obj, drafts = execute_arm(
+        sample,
+        ARM_A,
+        caller_factory=lambda fixtures: WritingCaller(fixtures),
+        return_artifacts=True,
+    )
+    assert isinstance(projected, dict)
+    assert len(drafts) >= 1 and all(draft.markdown for draft in drafts)
+    assert len(report_obj.to_dict()["sections"]) == len(drafts)
+
+    plain = execute_arm(
+        sample,
+        ARM_A,
+        caller_factory=lambda fixtures: WritingCaller(fixtures),
+    )
+    assert isinstance(plain, dict) and plain == projected
+
+
+def test_writing_main_rejects_emit_text_without_real(capsys):
+    rc = writing_main(["--emit-text"])
+    assert rc == 2
+    assert "--emit-text" in capsys.readouterr().err
+
+
+def test_writing_main_real_forwards_emit_text(tmp_path, monkeypatch):
+    monkeypatch.setattr(realmode, "REAL_EVAL_BASE", tmp_path / "eval-real")
+    monkeypatch.setattr(
+        realmode, "settings", types.SimpleNamespace(deepseek_api_key="sk-test")
+    )
+    captured: dict = {}
+
+    def fake_run_real(datasets_dir, **kwargs):
+        captured.update(kwargs)
+        return {
+            "mode": MODE_REAL,
+            "retrieval_mode": "offline",
+            "run_dir": str(tmp_path),
+            "samples": [],
+        }
+
+    monkeypatch.setattr(writing_runner_mod, "run_real", fake_run_real)
+    rc = writing_main(["--real", "--emit-text"])
+    assert rc == 0
+    assert captured["emit_text"] is True
