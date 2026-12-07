@@ -32,7 +32,7 @@ from eval.harness.writing_metrics import (
     project_volatile,
     summarize_report,
 )
-from src.bid_writer.assembly import build_report
+from src.bid_writer.assembly import assemble_markdown, build_report
 from src.bid_writer.graph import run_write_pipeline
 from src.bid_writer.profile_schema import infer_profile_schema
 from src.bid_writer.schema import PROFILE_FIELD_LABELS, BidderProfile, WriteOptions
@@ -228,11 +228,14 @@ def execute_arm(
     caller_factory: Callable[..., Any] = WritingCaller,
     enforce_planner_guard: bool = True,
     retriever: Callable[[str, int], list[dict[str, Any]]] | None = None,
-) -> dict[str, Any]:
+    return_artifacts: bool = False,
+) -> dict[str, Any] | tuple[dict[str, Any], Any, list[Any]]:
     """对单个样本跑一个 A/B 臂，返回未剔除易变字段的完整指标。
 
     enforce_planner_guard 仅对脚本 WritingCaller 生效（真实 caller 没有
     consumption 计数）；retriever 为 None 时沿用严格脚本检索（离线默认）。
+    return_artifacts=True 时额外返回 report 与 drafts（T-089 正文导出），
+    默认 False 时返回值契约不变。
     """
     if arm not in ARMS:
         raise ValueError(f"未知评测臂：{arm}")
@@ -281,11 +284,45 @@ def execute_arm(
     report.llm_usage = meter.summary()
 
     placeholder_expectation = sample.expected.get("expected_placeholders") or {}
-    return summarize_report(
+    projected = summarize_report(
         report.to_dict(),
         placeholder_expectation.get("present") or [],
         placeholder_expectation.get("absent") or [],
     )
+    if return_artifacts:
+        return projected, report, drafts
+    return projected
+
+
+def _emit_text_artifacts(
+    sample: WritingSample,
+    drafts: list[Any],
+    run_dir: Path,
+    arm: str,
+    date_text: str,
+) -> dict[str, str | list[str]]:
+    """T-089：把整文与逐章 markdown 落到 run 目录，返回 run_dir 相对 posix 路径。"""
+    arm_text_dir = run_dir / sample.name / arm
+    sections_dir = arm_text_dir / "sections"
+    sections_dir.mkdir(parents=True, exist_ok=True)
+    document = assemble_markdown(
+        sample.tender.project_name, sample.profile.company_name, drafts, date_text
+    )
+    (arm_text_dir / "document.md").write_text(
+        document, encoding="utf-8", newline="\n"
+    )
+    section_rel: list[str] = []
+    for draft in drafts:
+        fname = f"{draft.plan.order:02d}_{draft.plan.id}.md"
+        body = f"## {draft.plan.title}\n\n{draft.markdown.strip()}\n"
+        (sections_dir / fname).write_text(
+            body, encoding="utf-8", newline="\n"
+        )
+        section_rel.append(f"{sample.name}/{arm}/sections/{fname}")
+    return {
+        "document": f"{sample.name}/{arm}/document.md",
+        "sections": section_rel,
+    }
 
 
 def run_sample(sample: WritingSample) -> dict[str, Any]:
@@ -345,6 +382,8 @@ def run_real(
     llm_real: bool = True,
     real_retrieval: bool = False,
     retrieval_builder: Callable[..., realretrieval.RealRetrievalHandle] | None = None,
+    emit_text: bool = False,
+    clock: datetime | None = None,
 ) -> dict[str, Any]:
     """真实模式编排：LLM 与检索两个开关可组合（T-054 + T-058）。
 
@@ -360,6 +399,7 @@ def run_real(
         run_dir = realmode.new_real_run_dir("writing")
     run_dir.mkdir(parents=True, exist_ok=True)
     started_at = datetime.now(UTC).isoformat()
+    date_text = (clock or datetime.now(UTC)).date().isoformat()
 
     datasets_dir = datasets_dir or (
         Path(__file__).resolve().parents[1] / "datasets" / "golden"
@@ -403,13 +443,23 @@ def run_real(
                     retriever = handle.fresh_retriever()
                 else:
                     retriever = LenientScriptedRetriever(sample.retrieval)
-                actual = execute_arm(
-                    sample,
-                    arm,
-                    caller_factory=lambda fixtures, caller=raw_caller: caller,
-                    enforce_planner_guard=enforce_guard,
-                    retriever=retriever,
-                )
+                if emit_text:
+                    actual, _report_obj, drafts = execute_arm(
+                        sample,
+                        arm,
+                        caller_factory=lambda fixtures, caller=raw_caller: caller,
+                        enforce_planner_guard=enforce_guard,
+                        retriever=retriever,
+                        return_artifacts=True,
+                    )
+                else:
+                    actual = execute_arm(
+                        sample,
+                        arm,
+                        caller_factory=lambda fixtures, caller=raw_caller: caller,
+                        enforce_planner_guard=enforce_guard,
+                        retriever=retriever,
+                    )
                 projected = project_volatile(actual)
                 projected_metrics[arm] = projected
                 expected_arm = (sample.expected.get("arms") or {}).get(arm, {})
@@ -425,6 +475,10 @@ def run_real(
                     "diff_count": len(info_diffs),
                     "diffs": info_diffs[: realmode.MAX_INFO_DIFFS],
                 }
+                if emit_text:
+                    arm_entry["text_artifacts"] = _emit_text_artifacts(
+                        sample, drafts, run_dir, arm, date_text
+                    )
                 if real_retrieval:
                     arm_entry["retrieval"] = {
                         "mode": realretrieval.RETRIEVAL_REAL,
@@ -503,7 +557,12 @@ def _main_real(
             realmode.ensure_real_configured()
         if retrieval_real:
             realretrieval.ensure_embedding_configured()
-        report = run_real(args.datasets_dir, llm_real=llm_real, real_retrieval=retrieval_real)
+        report = run_real(
+            args.datasets_dir,
+            llm_real=llm_real,
+            real_retrieval=retrieval_real,
+            emit_text=args.emit_text,
+        )
     except realmode.RealCallerConfigError as exc:
         print(f"真实模式配置错误：{exc}", file=sys.stderr)
         return 2
@@ -554,6 +613,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="真实检索模式：真实 Embedding + 隔离临时 Chroma（付费触网），可与 --real 组合",
     )
+    parser.add_argument(
+        "--emit-text",
+        action="store_true",
+        help="真实模式可选：把每臂完整正文与逐章 markdown 落到 run 目录（T-089，仅与 --real/--real-retrieval 组合）",
+    )
     args = parser.parse_args(argv)
     try:
         llm_mode = realmode.resolve_mode(real_flag=args.real)
@@ -565,6 +629,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     llm_real = llm_mode == realmode.MODE_REAL
     retrieval_real = retrieval_mode == realretrieval.RETRIEVAL_REAL
+    if args.emit_text and not (args.real or args.real_retrieval):
+        print("--emit-text 仅能与 --real 或 --real-retrieval 组合使用", file=sys.stderr)
+        return 2
     if llm_real or retrieval_real:
         return _main_real(args, llm_real=llm_real, retrieval_real=retrieval_real)
 
