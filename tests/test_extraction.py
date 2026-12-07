@@ -505,7 +505,7 @@ def test_t069_normalize_pseudonym_budget():
 
 
 def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v11"  # T-080 再次 bump（v10→v11），当前版本在此锁定
+    assert PROMPT_VERSION == "v12"  # T-083 再次 bump（v11→v12），当前版本在此锁定
     doc = ParsedDocument(
         doc_id="t070",
         doc_type="tender_file",
@@ -527,7 +527,7 @@ def test_t070_prompt_version_bumped_to_v6_and_cache_tag_carries_it():
         markdown="正文",
     )
     # 缓存标签携带新版本，旧提示词产物自然失效（A10/A13）
-    assert "|v11|" in _cache_tag(doc)
+    assert "|v12|" in _cache_tag(doc)
 
 
 def test_t070_prompt_requires_verbatim_continuous_quote():
@@ -550,7 +550,7 @@ def test_t070_prompt_score_table_leave_empty_without_summary_table():
 
 
 def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v11"
+    assert PROMPT_VERSION == "v12"
     doc = ParsedDocument(
         doc_id="t073",
         doc_type="tender_file",
@@ -571,8 +571,8 @@ def test_t073_prompt_version_bumped_to_v7_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带当前版本（T-080 已 bump 至 v11），旧提示词产物自然失效（A10/A13）
-    assert "|v11|" in _cache_tag(doc)
+    # 缓存标签携带当前版本（T-083 已 bump 至 v12），旧提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
 
 
 def test_t073_prompt_requires_fine_grained_evaluation_factors():
@@ -605,7 +605,7 @@ def test_t073_prompt_verbatim_contract_must_not_raise_granularity():
 
 
 def test_t075_prompt_version_bumped_to_v8_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v11"
+    assert PROMPT_VERSION == "v12"
     doc = ParsedDocument(
         doc_id="t075",
         doc_type="tender_file",
@@ -626,8 +626,8 @@ def test_t075_prompt_version_bumped_to_v8_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v11，v10 提示词产物自然失效（A10/A13）
-    assert "|v11|" in _cache_tag(doc)
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
 
 
 def test_t075_prompt_contract_highlights_source_boundary_special_vs_general():
@@ -669,7 +669,7 @@ def test_t075_prompt_v7_rules_must_not_be_weakened():
 
 
 def test_t077_prompt_version_bumped_to_v9_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v11"
+    assert PROMPT_VERSION == "v12"
     doc = ParsedDocument(
         doc_id="t077",
         doc_type="tender_file",
@@ -690,8 +690,8 @@ def test_t077_prompt_version_bumped_to_v9_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v11，v10 提示词产物自然失效（A10/A13）
-    assert "|v11|" in _cache_tag(doc)
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
 
 
 def test_t077_contract_highlights_limited_to_contract_chapters():
@@ -747,7 +747,7 @@ def test_t077_v8_rules_must_not_be_weakened():
 
 
 def test_t079_prompt_version_bumped_to_v10_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v11"
+    assert PROMPT_VERSION == "v12"
     doc = ParsedDocument(
         doc_id="t079",
         doc_type="tender_file",
@@ -768,8 +768,8 @@ def test_t079_prompt_version_bumped_to_v10_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v11，v10 提示词产物自然失效（A10/A13）
-    assert "|v11|" in _cache_tag(doc)
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
 
 
 def test_t079_contract_programmatic_template_strong_exclusion():
@@ -834,7 +834,7 @@ def test_t079_v9_rules_must_not_be_weakened():
 
 
 def test_t080_prompt_version_bumped_to_v11_and_cache_tag_carries_it():
-    assert PROMPT_VERSION == "v11"
+    assert PROMPT_VERSION == "v12"
     doc = ParsedDocument(
         doc_id="t080",
         doc_type="tender_file",
@@ -855,8 +855,8 @@ def test_t080_prompt_version_bumped_to_v11_and_cache_tag_carries_it():
         parser_meta={},
         markdown="正文",
     )
-    # 缓存标签携带 v11，v10 提示词产物自然失效（A10/A13）
-    assert "|v11|" in _cache_tag(doc)
+    # 缓存标签携带 v12，v10 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
 
 
 def test_t080_contract_blank_template_strong_exclusion():
@@ -885,6 +885,87 @@ def test_t080_contract_pointer_sentence_excluded():
 
 def test_t080_v10_rules_must_not_be_weakened():
     system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # v10 四组规则原样保留
+    assert "首要判定" in system
+    assert "逐字定位" in system
+    assert "角色自身条款" in system
+    assert "安全生产费用" in system
+    assert "中标通知书" in system
+    # v9/v8 关键契约
+    assert "项目特定硬约定" in system
+    assert "同一法律事项" in system
+    assert "实质性合同要点" in system
+    assert "空数组 []" in system
+    # v7/v6 评分字段边界与逐字契约
+    assert "最细粒度评分项" in system
+    assert "连续子串" in system
+# ---- T-083 治理 05 合同零召回根因：空白专用部分兜底、跨章合同要点召回与实测反例（v12）----
+
+
+def test_t083_prompt_version_bumped_to_v12_and_cache_tag_carries_it():
+    assert PROMPT_VERSION == "v12"
+    doc = ParsedDocument(
+        doc_id="t083",
+        doc_type="tender_file",
+        parser="local",
+        source_name="t083.pdf",
+        source_path="",
+        source_sha256=hashlib.sha256(b"t083").hexdigest(),
+        source_bytes=4,
+        pages=1,
+        toc=[],
+        sections=[],
+        images=[],
+        warnings=[],
+        artifacts_dir="",
+        markdown_path="",
+        images_dir="",
+        parsed_at="2026-01-01T00:00:00",
+        parser_meta={},
+        markdown="正文",
+    )
+    # 缓存标签携带 v12，v11 提示词产物自然失效（A10/A13）
+    assert "|v12|" in _cache_tag(doc)
+
+
+def test_t083_blank_special_part_fallback():
+    system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
+    # 专用合同条款整体为未填值空白模板时，通用部分中的已填值硬约定仍应抽取
+    assert "整体为未填值的空白模板" in system
+    assert "而非其处于专用还是通用部分" in system
+    assert "已填值条款仍" in system
+    # 空白模板的强排除规则不能被兜底放宽
+    assert "空白模板" in system and "直接删除" in system
+
+
+def test_t083_cross_chapter_contract_recall():
+    system = build_prompt([], "第五章 采购需求", "正文")[0]["content"]
+    # 采购需求/技术要求等非合同章节里的付款节点、违约、质保条款同样入 contract.highlights
+    assert "非合同章节" in system
+    assert "同样填入 contract.highlights" in system
+
+
+def test_t083_dispute_anti_examples_from_sample_05():
+    system = build_prompt([], "第六章 中标合同", "正文")[0]["content"]
+    # 05 实测：指引句与两个未选定争议备选项均不抽
+    assert "本项目选择解决方式：见合同条款专用部分。" in system
+    assert "贸易仲裁委员会" in system
+
+
+def test_t083_role_number_anti_example_from_sample_07():
+    system = build_prompt([], "第六章 合同条款", "正文")[0]["content"]
+    # 07 实测：项目经理 21 天不得套用到技术负责人（该角色自身条款为 15 天）
+    assert "21 天" in system and "15 天" in system
+    assert "项目经理" in system and "技术负责人" in system
+
+
+def test_t083_v11_rules_must_not_be_weakened():
+    system = build_prompt([], "第四章 合同条款及格式", "正文")[0]["content"]
+    # v11 三组规则原样保留
+    assert "空白模板" in system
+    assert "直接删除" in system
+    assert "指引句" in system
+    assert "专用条款中已填" in system
     # v10 四组规则原样保留
     assert "首要判定" in system
     assert "逐字定位" in system

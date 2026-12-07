@@ -79,7 +79,7 @@ def test_project_document_drops_volatile_meta():
             "project_name": "项目",
             "extraction_meta": {
                 "model": "deepseek",
-                "prompt_version": "v11",
+                "prompt_version": "v12",
                 "calls": 2,
                 "cache_hit": False,
                 "elapsed_seconds": 1.23,
@@ -96,7 +96,7 @@ def test_project_document_drops_volatile_meta():
     assert "model" not in meta
     assert "content_sha256" not in meta
     assert meta["calls"] == 2
-    assert meta["prompt_version"] == "v11"
+    assert meta["prompt_version"] == "v12"
 
 
 def _write_sample(root: Path) -> Path:
@@ -161,7 +161,7 @@ def test_run_sample_matches_expected(tmp_path):
         "technical_requirements": [],
         "service_requirements": [],
         "extraction_meta": {
-            "prompt_version": "v11",
+            "prompt_version": "v12",
             "parser": "local",
             "calls": 3,
             "json_mode_used": True,
