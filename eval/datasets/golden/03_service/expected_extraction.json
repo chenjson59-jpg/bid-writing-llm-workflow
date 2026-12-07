@@ -68,7 +68,7 @@
     "实施方案包含师资配置与课程评估机制"
   ],
   "extraction_meta": {
-    "prompt_version": "v8",
+    "prompt_version": "v9",
     "parser": "local",
     "calls": 4,
     "json_mode_used": true,
