@@ -94,7 +94,7 @@
   "technical_requirements": [],
   "service_requirements": [],
   "extraction_meta": {
-    "prompt_version": "v9",
+    "prompt_version": "v10",
     "parser": "local",
     "calls": 4,
     "json_mode_used": true,

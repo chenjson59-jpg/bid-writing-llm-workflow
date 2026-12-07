@@ -132,7 +132,7 @@ def _write_extraction_dataset(root: Path) -> Path:
         "technical_requirements": [],
         "service_requirements": [],
         "extraction_meta": {
-            "prompt_version": "v9",
+            "prompt_version": "v10",
             "parser": "local",
             "calls": 3,
             "json_mode_used": True,
