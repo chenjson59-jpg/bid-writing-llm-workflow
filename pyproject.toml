@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "标书智能编写系统"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "celery>=5.6.3",
     "chromadb>=1.5.9",

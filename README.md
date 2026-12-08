@@ -576,6 +576,34 @@ tmux 会话中。**只有 Redis 运行在 Docker 容器**，仓库内
 运维与排障）见独立文档 [`docs/deployment.md`](docs/deployment.md)；文中服务器地址、
 账号、密码均为占位符，仓库不记录任何真实服务器信息。
 
+### 数据库迁移（Alembic）
+
+持久化层（`task_history`、`bidder_profile` 两张表）已建立 Alembic baseline，迁移脚本在
+`migrations/`，配置在 `alembic.ini`（不写连接串）。baseline 与 ORM 元数据
+（`src/db/models.py`）逐字段一致，由 `tests/test_alembic_baseline.py` 离线守护：
+`upgrade head` 与 `Base.metadata.create_all` 的结构 diff 为空、autogenerate 无剩余差异、
+`downgrade base` 可干净回滚。
+
+兼容期内应用启动仍走 `create_all`（`init_db`，幂等且库不可用仅告警），**不会**在启动时
+自动执行迁移；迁移是显式运维操作，从仓库根目录执行，URL 取自环境变量/`.env` 的
+`DATABASE_URL`（留空则显式报错，不静默连接默认库）：
+
+```bash
+uv run alembic current                                # 查看当前版本
+uv run alembic upgrade head                           # 升级到最新
+uv run alembic downgrade base                         # 回滚到初始（drop 业务表，禁止对含数据库执行）
+uv run alembic revision --autogenerate -m "描述"      # 后续表结构变更生成新迁移
+```
+
+已由 `create_all` 建表的存量库没有迁移版本记录，首次接入执行一次
+`uv run alembic stamp head`（只写入 baseline 版本戳、不执行任何 DDL），之后即可正常叠加
+后续迁移；该步骤不在应用启动时自动执行。全新空库直接 `upgrade head` 即可，与 `create_all`
+产物等价。
+
+> 说明：迁移自动化验证在临时 SQLite 上完成；当前未用真实 PostgreSQL 实例实测 DDL 渲染，
+> PG 可移植性仅有静态结论（generic 类型、无方言专有语法），接入 PG 时应先在临时库复跑
+> upgrade / autogenerate / downgrade。
+
 ## 测试
 
 pytest 作为开发依赖安装（`[dependency-groups] dev`），`tests/` 下的用例全部离线运行，
