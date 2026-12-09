@@ -907,6 +907,20 @@ def test_delete_document_membership_failure_keeps_files(
     assert original.is_file()
 
 
+def test_delete_document_route_registered_once():
+    """T-106：DELETE /api/documents/{doc_id} 只能注册一次，杜绝重复装饰器。"""
+    from api.routes import router
+
+    matches = [
+        route
+        for route in router.routes
+        if getattr(route, "path", None) == "/api/documents/{doc_id}"
+        and "DELETE" in getattr(route, "methods", set())
+    ]
+    assert len(matches) == 1
+    assert matches[0].name == "delete_document"
+
+
 def test_delete_bid(client, local_backend):
     bid_dir = local_backend / "upload" / "bids" / _SUPPLEMENT_BID
     bid_dir.mkdir(parents=True)
