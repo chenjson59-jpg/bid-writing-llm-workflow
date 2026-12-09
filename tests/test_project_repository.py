@@ -169,3 +169,31 @@ async def test_database_unavailable_failure_contract(db, monkeypatch):
     assert await repository.attach_document(1, DOC_ID, "other") is None
     assert await repository.detach_document(1, DOC_ID) is None
     assert await repository.list_project_documents(1) == []
+
+
+
+@pytest.mark.asyncio
+async def test_list_document_projects_filters_by_doc_id(db):
+    project_a = await repository.create_project("项目甲")
+    project_b = await repository.create_project("项目乙")
+    other_doc = "fedcba9876543210"
+
+    assert await repository.attach_document(
+        project_a, DOC_ID, "main_tender", version_index=0
+    ) is True
+    assert await repository.attach_document(
+        project_a, other_doc, "addendum", version_index=1
+    ) is True
+    assert await repository.attach_document(
+        project_b, DOC_ID, "main_tender", version_index=0
+    ) is True
+
+    rows = await repository.list_document_projects(DOC_ID)
+    assert [row["doc_id"] for row in rows] == [DOC_ID, DOC_ID]
+    assert [row["project_id"] for row in rows] == [project_a, project_b]
+    for row in rows:
+        assert {
+            "id", "project_id", "doc_id", "bundle_role", "version_index", "created_at"
+        } <= set(row)
+
+    assert await repository.list_document_projects("missing-doc-id") == []

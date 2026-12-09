@@ -419,6 +419,23 @@ async def list_project_documents(project_id: int) -> list[dict[str, Any]]:
         logger.warning("项目文档查询失败: %s", exc)
         return []
 
+
+async def list_document_projects(doc_id: str) -> list[dict[str, Any]]:
+    """按 id 正序列出某文档的全部项目归属行；未知文档返回空列表。
+
+    与其他仓储函数不同，本函数不内部吞异常：同步写作链路经
+    ``run_isolated`` 调用（T-104），连接/查询失败由 run_isolated 统一
+    收敛为 None，使「持久层不可用」区别于健康空结果，支撑显式降级。
+    """
+    async with get_session_factory()() as session:
+        result = await session.execute(
+            select(ProjectDocument)
+            .where(ProjectDocument.doc_id == doc_id)
+            .order_by(ProjectDocument.id)
+        )
+        return [_project_doc_to_dict(d) for d in result.scalars()]
+
+
 # ---- 同步包装：供 Celery worker / 线程池 / 同步端点调用 ----
 
 def upsert_task_sync(**kwargs: Any) -> None:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from src.bid_writer import supplement
+from src.bid_writer import project_facts, supplement
 from src.bid_writer.schema import BidderProfile
 from src.bid_writer.usage import UsageMeter
 from src.errors import BidWriteError
@@ -136,6 +136,7 @@ def bid_env(tmp_path, monkeypatch):
     _make_bid_dir(root)
     monkeypatch.setattr(supplement, "BIDS_DIR", root)
     monkeypatch.setattr(supplement, "load_extraction", lambda doc_id: make_tender())
+    monkeypatch.setattr(project_facts, "_load_memberships", lambda doc_id: [])
     monkeypatch.setattr(
         supplement, "_load_profile", lambda name: BidderProfile(company_name=name)
     )
@@ -255,3 +256,13 @@ def test_supplement_same_second_collision_uses_suffixed_dir(bid_env, monkeypatch
     report = supplement.run_supplement(BID_ID, caller=EchoCaller())
     assert Path(report.output_dir).name == "0123456789abcdef-20261121-220000-2"
     assert base.is_dir()  # 既有目录未被覆盖
+
+
+def test_supplement_degradation_warning_when_db_unavailable(bid_env, monkeypatch):
+    monkeypatch.setattr(project_facts, "_load_memberships", lambda doc_id: None)
+
+    report = supplement.run_supplement(BID_ID, caller=EchoCaller())
+
+    assert any(
+        w.startswith(project_facts.FACT_LEDGER_WARNING_PREFIX) for w in report.warnings
+    )
