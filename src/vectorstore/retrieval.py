@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from typing import Any
 
 from src.config import settings
@@ -14,16 +15,28 @@ from src.vectorstore.ingest import get_client
 
 
 class ChromaRetriever:
-    """一轮编写持有的检索器，查询按 `doc_id` 过滤（可选）。"""
+    """一轮编写持有的检索器，查询按 ``doc_id`` 作用域过滤（可选）。
+
+    过滤作用域两种形态互斥：
+
+    - 单文档（既有）：``doc_id="x"``，where 为等值匹配；
+    - 项目级（T-100）：``doc_ids=[...]``，where 为 Chroma ``$in`` 白名单；
+      传空列表表示显式空作用域，检索直接短路为空结果，绝不退化为全库检索。
+    """
 
     def __init__(
         self,
         collection_name: str,
         *,
         doc_id: str | None = None,
+        doc_ids: Sequence[str] | None = None,
         client=None,
     ) -> None:
+        if doc_id is not None and doc_ids is not None:
+            raise ValueError("doc_id 与 doc_ids 互斥，不可同时指定过滤作用域")
         self._doc_id = doc_id
+        # None=未启用项目级；[]=显式空作用域；构造期拷贝防外部 mutate
+        self._doc_ids = list(doc_ids) if doc_ids is not None else None
         self._lock = threading.Lock()
         self.collection = None
         # T-017：检索降级必须显式标记（AGENTS 5.3），不能静默返回空列表
@@ -37,12 +50,29 @@ class ChromaRetriever:
             self.collection = None
             self.degraded = True
 
+    @property
+    def scoped_doc_ids(self) -> list[str] | None:
+        """项目级作用域 doc_id 副本（空列表即显式空作用域）；非项目级返回 None。"""
+        if self._doc_ids is None:
+            return None
+        return list(self._doc_ids)
+
+    def _build_where(self) -> dict[str, Any] | None:
+        if self._doc_ids is not None:
+            return {"doc_id": {"$in": list(self._doc_ids)}}
+        if self._doc_id:
+            return {"doc_id": self._doc_id}
+        return None
+
     def search(self, query: str, limit: int | None = None) -> list[dict[str, Any]]:
         """按查询检索 Top-K 片段；失败返回空列表并标记降级（A17.7.3.4）。"""
         if self.collection is None:
             return []
+        # T-100：显式空作用域不触碰集合，杜绝 where=None 全库退化
+        if self._doc_ids is not None and not self._doc_ids:
+            return []
         limit = limit or settings.bid_writer_top_k
-        where = {"doc_id": self._doc_id} if self._doc_id else None
+        where = self._build_where()
         try:
             with self._lock:
                 result = self.collection.query(

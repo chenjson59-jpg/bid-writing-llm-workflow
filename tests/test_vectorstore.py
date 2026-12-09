@@ -126,6 +126,8 @@ class FakeCollection:
         self.store: dict[str, dict] = {}
         self.upserted: list[str] = []
         self.deleted: list[str] = []
+        # T-100：记录每次 query 的实际 where，供项目级过滤断言（含不得全库退化）
+        self.query_calls: list = []
 
     def get(self, where=None, include=None):
         ids = [
@@ -149,9 +151,22 @@ class FakeCollection:
         return len(self.store)
 
     def query(self, query_texts=None, n_results=10, where=None):
+        # T-100：记录实际下发的 where，等值字符串与 Chroma $in 两种形态都支持
+        self.query_calls.append(where)
         items = list(self.store.items())
-        if where and where.get("doc_id"):
-            items = [it for it in items if it[1]["metadata"].get("doc_id") == where["doc_id"]]
+        if where and where.get("doc_id") is not None:
+            filt = where["doc_id"]
+            if isinstance(filt, dict) and "$in" in filt:
+                allowed = set(filt["$in"])
+                items = [
+                    it
+                    for it in items
+                    if it[1]["metadata"].get("doc_id") in allowed
+                ]
+            else:
+                items = [
+                    it for it in items if it[1]["metadata"].get("doc_id") == filt
+                ]
         items = items[: n_results]
         return {
             "ids": [[cid for cid, _ in items]],
@@ -289,6 +304,107 @@ def test_retriever_limits_results():
     result = retriever.search("查询", limit=1)
 
     assert len(result) == 1
+
+
+# ---- T-100 项目级多 doc_id 检索 ----
+
+
+def _project_collection() -> FakeCollection:
+    """三文档集合：项目内 maindoc/addendum 与项目外 outsider 各两个片段。"""
+    col = FakeCollection()
+    _seed_doc(col, "maindoc", [0, 1])
+    _seed_doc(col, "addendum", [0, 1])
+    _seed_doc(col, "outsider", [0, 1])
+    return col
+
+
+def test_retriever_project_scope_builds_in_where_and_filters():
+    col = _project_collection()
+    retriever = ChromaRetriever(
+        "tender_document", doc_ids=["maindoc"], client=FakeClient(col)
+    )
+    assert retriever.scoped_doc_ids == ["maindoc"]
+
+    result = retriever.search("查询", limit=10)
+
+    assert col.query_calls[-1] == {"doc_id": {"$in": ["maindoc"]}}
+    assert result
+    assert {chunk["metadata"]["doc_id"] for chunk in result} == {"maindoc"}
+
+
+def test_retriever_project_scope_multi_docs_no_leakage():
+    col = _project_collection()
+    retriever = ChromaRetriever(
+        "tender_document",
+        doc_ids=["maindoc", "addendum"],
+        client=FakeClient(col),
+    )
+
+    result = retriever.search("查询", limit=10)
+
+    assert col.query_calls[-1] == {
+        "doc_id": {"$in": ["maindoc", "addendum"]}
+    }
+    got = {chunk["metadata"]["doc_id"] for chunk in result}
+    assert got == {"maindoc", "addendum"}
+    assert "outsider" not in got
+
+
+def test_retriever_project_scope_empty_list_short_circuits_without_query():
+    col = _project_collection()
+    retriever = ChromaRetriever(
+        "tender_document", doc_ids=[], client=FakeClient(col)
+    )
+
+    # 空归属是显式空作用域而非故障：可观察、不降级、不下发查询
+    assert retriever.scoped_doc_ids == []
+    assert retriever.degraded is False
+    assert retriever.search("查询") == []
+    assert col.query_calls == []
+
+
+def test_retriever_doc_id_and_doc_ids_are_mutually_exclusive():
+    col = _project_collection()
+    with pytest.raises(ValueError, match="doc_id"):
+        ChromaRetriever(
+            "tender_document",
+            doc_id="maindoc",
+            doc_ids=["addendum"],
+            client=FakeClient(col),
+        )
+
+
+def test_retriever_project_scope_copies_doc_ids_defensively():
+    col = _project_collection()
+    scope = ["maindoc"]
+    retriever = ChromaRetriever(
+        "tender_document", doc_ids=scope, client=FakeClient(col)
+    )
+
+    scope.append("addendum")
+
+    assert retriever.scoped_doc_ids == ["maindoc"]
+
+
+def test_retriever_project_scope_degrades_when_collection_missing():
+    retriever = ChromaRetriever(
+        "missing", doc_ids=["maindoc"], client=FakeClient(raise_on_get=True)
+    )
+
+    assert retriever.degraded is True
+    assert retriever.search("查询") == []
+
+
+def test_retriever_project_scope_marks_degraded_on_query_error():
+    retriever = ChromaRetriever(
+        "tender_document",
+        doc_ids=["maindoc"],
+        client=FakeClient(_QueryRaisingCollection()),
+    )
+
+    assert retriever.degraded is False
+    assert retriever.search("查询") == []
+    assert retriever.degraded is True
 
 
 # ---- T-016 删文档级联清向量 ----
