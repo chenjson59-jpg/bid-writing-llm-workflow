@@ -493,7 +493,6 @@ async def detach_project_document(
 
 
 @router.delete("/documents/{doc_id}")
-@router.delete("/documents/{doc_id}")
 def delete_document(
     doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}$")],
 ) -> dict[str, bool]:
