@@ -1929,7 +1929,7 @@ flowchart LR
 
   subgraph sgPG["持久化"]
     direction TB
-    PG("PostgreSQL<br/>task_history / bidder_profile")
+    PG("PostgreSQL<br/>task_history / bidder_profile / project / project_document")
   end
 
   Parsed --> DocCollection

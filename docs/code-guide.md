@@ -103,8 +103,8 @@ chroma_db/                       本地 Chroma 数据
 | `src/vectorstore/` | 分块、Embedding、幂等入库、共享检索 | `test_vectorstore.py` |
 | `src/bid_writer/` | 章节规划、写作、评审、修订、质量检查、导出与后处理 | `test_bid_writer*.py` 及对应专项测试 |
 | `src/tasks.py`、`api/dispatch.py` | 四类任务执行、进度、状态视图、取消与后端切换 | `test_api.py`、`test_progress_callbacks.py` |
-| `api/routes.py`、`api/library.py` | 上传与任务接口、文档库、历史、章节和资料接口 | `test_api.py`、`test_bidder_profile.py` |
-| `src/db/` | SQLAlchemy 模型、异步会话、仓储与资料清理 | `test_db.py`、`test_profile_sanitize.py` |
+| `api/routes.py`、`api/library.py` | 上传与任务接口、文档库、历史、章节、资料与项目接口 | `test_api.py`、`test_bidder_profile.py`、`test_projects_api.py` |
+| `src/db/`、`migrations/` | SQLAlchemy 模型、异步会话、仓储与资料清理；Alembic 迁移链 `0001_baseline` → `0002_projects` | `test_db.py`、`test_profile_sanitize.py`、`test_project_repository.py`、`test_alembic_*.py` |
 | `src/observability.py` | job trace、阶段耗时和运行指标 | `test_observability.py` |
 | `src/cli/` | `doctor`/`parse`/`extract`/`ingest`/`inspect`/`write` 薄命令壳 | `test_cli.py` |
 | `frontend/src/` | React 页面、API 类型与请求、任务状态和展示逻辑 | `frontend/tests/` |
@@ -245,7 +245,7 @@ POST /api/bids/{bid_id}/sections/rewrite
 
 ### 5.7 数据库不是主产物存储
 
-`src/db/models.py` 当前主要有 `TaskHistory` 和 `BidderProfile` 两张表。解析文件、标书正文与报告仍在文件系统，向量仍在 Chroma。
+`src/db/models.py` 当前定义四张表：`TaskHistory`、`BidderProfile`、`Project`、`ProjectDocument`（库表名依次为 `task_history`、`bidder_profile`、`project`、`project_document`），Alembic 迁移链为 `0001_baseline` → `0002_projects`（脚本在 `migrations/`）。解析文件、标书正文与报告仍在文件系统，向量仍在 Chroma。
 
 阅读顺序：`session.py`（引擎、会话、跨事件循环隔离）→ `repository.py`（任务/资料仓储）→ `profile_sanitize.py`（资料敏感字段清理）。多数历史写入和查询采用尽力而为策略并记录 warning，不能据此推断所有资料写接口都会成功；重试、历史空列表等接口表现要看 `routes.py` 和测试。
 
@@ -275,7 +275,7 @@ POST /api/bids/{bid_id}/sections/rewrite
 | 章节编辑/重写/占位符 | `sections.py`、`api/routes.py`、结果页组件 | `test_sections.py`、`test_api.py`、占位符前端测试 |
 | 任务状态或新增任务类型 | `routes.py`、`dispatch.py`、`tasks.py`、`jobs.py`、前端 `task_state.ts` | 后端 API/进度测试 + 前端多任务/终态测试 |
 | 页面交互 | `App.tsx`、对应页面和 `lib/` 纯函数 | 对应 Vitest + `npm run build`，布局问题另做真实视口验证 |
-| 数据库或资料 | `db/`、`api/schemas.py`、资料接口 | `test_db.py`、`test_bidder_profile.py`、`test_profile_sanitize.py` |
+| 数据库或资料 | `db/`、`migrations/`、`api/schemas.py`、资料与项目接口 | `test_db.py`、`test_bidder_profile.py`、`test_profile_sanitize.py`、`test_project_repository.py`、`test_projects_api.py`、`test_alembic_*.py` |
 
 ## 7. 调试时先看哪里
 
