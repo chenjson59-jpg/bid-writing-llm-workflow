@@ -182,3 +182,181 @@ def test_doctor_command(monkeypatch, tmp_path, capsys):
 
     assert args.handler(args) == 0
     assert "配置" in capsys.readouterr().out
+
+# ---- T-100 inspect 项目级检索 ----
+
+
+def test_inspect_parses_project_id():
+    args = cli.build_parser().parse_args(
+        ["inspect", "tender_document", "--query", "评标", "--project-id", "7"]
+    )
+    assert args.project_id == 7
+
+
+class _ScopeRetriever:
+    """记录项目级构造参数的假检索器。"""
+
+    def __init__(self, collection_name, *, doc_ids=None, **kwargs):
+        self.collection_name = collection_name
+        self.doc_ids = list(doc_ids) if doc_ids is not None else None
+        self.degraded = False
+
+    def search(self, query, limit=None):
+        return [
+            {
+                "id": "a",
+                "text": f"命中 {query}",
+                "metadata": {"doc_id": self.doc_ids[0]},
+            }
+        ]
+
+
+def test_inspect_project_id_success(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli.inspect,
+        "resolve_project_scope",
+        lambda pid: ({"id": pid, "name": "测试项目"}, ["d1", "d2"]),
+    )
+    monkeypatch.setattr(cli.inspect, "ChromaRetriever", _ScopeRetriever)
+    args = cli.build_parser().parse_args(
+        ["inspect", "tender_document", "--query", "评标办法", "--project-id", "7"]
+    )
+
+    assert args.handler(args) == 0
+    assert "命中" in capsys.readouterr().out
+
+
+def test_inspect_project_id_passes_doc_ids_to_retriever(monkeypatch):
+    seen = {}
+
+    class _RecordingRetriever:
+        def __init__(self, collection_name, *, doc_ids=None, **kwargs):
+            seen["doc_ids"] = list(doc_ids)
+            self.degraded = False
+
+        def search(self, query, limit=None):
+            return [{"id": "a", "text": "命中", "metadata": {}}]
+
+    monkeypatch.setattr(
+        cli.inspect,
+        "resolve_project_scope",
+        lambda pid: ({"id": pid, "name": "测试项目"}, ["d1", "d2"]),
+    )
+    monkeypatch.setattr(cli.inspect, "ChromaRetriever", _RecordingRetriever)
+    args = cli.build_parser().parse_args(
+        ["inspect", "tender_document", "--query", "q", "--project-id", "7"]
+    )
+
+    assert args.handler(args) == 0
+    assert seen["doc_ids"] == ["d1", "d2"]
+
+
+def test_inspect_project_id_missing_project(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli.inspect, "resolve_project_scope", lambda pid: (None, [])
+    )
+    args = cli.build_parser().parse_args(
+        ["inspect", "tender_document", "--query", "q", "--project-id", "404"]
+    )
+
+    assert args.handler(args) == 1
+    err = capsys.readouterr().err
+    assert "404" in err
+    assert "不存在" in err
+
+
+def test_inspect_project_id_no_attachments(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli.inspect,
+        "resolve_project_scope",
+        lambda pid: ({"id": pid, "name": "空项目"}, []),
+    )
+    args = cli.build_parser().parse_args(
+        ["inspect", "tender_document", "--query", "q", "--project-id", "8"]
+    )
+
+    assert args.handler(args) == 1
+    assert "无归属文档" in capsys.readouterr().err
+
+
+def test_inspect_project_id_requires_query(capsys):
+    args = cli.build_parser().parse_args(
+        ["inspect", "tender_document", "--project-id", "1"]
+    )
+
+    assert args.handler(args) == 2
+    assert "query" in capsys.readouterr().err.lower()
+
+
+def test_inspect_project_id_degraded_warns(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli.inspect,
+        "resolve_project_scope",
+        lambda pid: ({"id": pid, "name": "P"}, ["d1"]),
+    )
+
+    class _DegradedRetriever:
+        degraded = True
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def search(self, query, limit=None):
+            return []
+
+    monkeypatch.setattr(cli.inspect, "ChromaRetriever", _DegradedRetriever)
+    args = cli.build_parser().parse_args(
+        ["inspect", "tender_document", "--query", "q", "--project-id", "1"]
+    )
+
+    assert args.handler(args) == 0
+    assert "降级" in capsys.readouterr().err
+
+
+def test_resolve_project_scope_assembles_doc_ids(monkeypatch):
+    import asyncio
+
+    async def fake_get_project(pid):
+        return {"id": pid, "name": "P"}
+
+    async def fake_list_project_documents(pid):
+        return [
+            {"project_id": pid, "doc_id": "a"},
+            {"project_id": pid, "doc_id": "b"},
+        ]
+
+    monkeypatch.setattr(cli.inspect.repository, "get_project", fake_get_project)
+    monkeypatch.setattr(
+        cli.inspect.repository,
+        "list_project_documents",
+        fake_list_project_documents,
+    )
+    monkeypatch.setattr(
+        cli.inspect, "run_isolated", lambda coro: asyncio.run(coro)
+    )
+
+    project, doc_ids = cli.inspect.resolve_project_scope(3)
+    assert project == {"id": 3, "name": "P"}
+    assert doc_ids == ["a", "b"]
+
+
+def test_resolve_project_scope_missing_project_short_circuits(monkeypatch):
+    import asyncio
+
+    async def fake_get_project(pid):
+        return None
+
+    async def fake_list_project_documents(pid):
+        raise AssertionError("项目不存在时不应查询归属")
+
+    monkeypatch.setattr(cli.inspect.repository, "get_project", fake_get_project)
+    monkeypatch.setattr(
+        cli.inspect.repository,
+        "list_project_documents",
+        fake_list_project_documents,
+    )
+    monkeypatch.setattr(
+        cli.inspect, "run_isolated", lambda coro: asyncio.run(coro)
+    )
+
+    assert cli.inspect.resolve_project_scope(9) == (None, [])
