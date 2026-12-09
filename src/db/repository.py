@@ -8,9 +8,9 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from src.db.models import BidderProfile, TaskHistory
+from src.db.models import BidderProfile, Project, ProjectDocument, TaskHistory
 from src.db.session import get_session_factory, run_isolated
 
 logger = logging.getLogger(__name__)
@@ -232,6 +232,192 @@ async def list_profiles(limit: int = 100) -> list[dict[str, Any]]:
         logger.warning("投标人资料查询失败: %s", exc)
         return []
 
+
+# ---- 项目容器与项目-文档归属（T-098，失败口径与 profiles 一致） ----
+
+
+def _project_to_dict(project: Project) -> dict[str, Any]:
+    return {
+        "id": project.id,
+        "name": project.name,
+        "description": project.description,
+        "created_at": project.created_at.isoformat() if project.created_at else None,
+        "updated_at": project.updated_at.isoformat() if project.updated_at else None,
+    }
+
+
+def _project_doc_to_dict(doc: ProjectDocument) -> dict[str, Any]:
+    return {
+        "id": doc.id,
+        "project_id": doc.project_id,
+        "doc_id": doc.doc_id,
+        "bundle_role": doc.bundle_role,
+        "version_index": doc.version_index,
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+    }
+
+
+async def create_project(
+    name: str, description: str | None = None
+) -> int | None:
+    """创建项目，返回新 id；数据库不可用时返回 None。"""
+    try:
+        async with get_session_factory()() as session:
+            project = Project(
+                name=name, description=description, created_at=_now()
+            )
+            session.add(project)
+            await session.commit()
+            return project.id
+    except Exception as exc:  # noqa: BLE001 - 持久化失败不阻断主流程
+        logger.warning("项目创建失败: %s", exc)
+        return None
+
+
+async def get_project(project_id: int) -> dict[str, Any] | None:
+    """按 id 读项目；不存在或库不可用均返回 None（同 get_task 口径）。"""
+    try:
+        async with get_session_factory()() as session:
+            project = await session.get(Project, project_id)
+            return _project_to_dict(project) if project is not None else None
+    except Exception as exc:  # noqa: BLE001 - 查询失败按不存在处理
+        logger.warning("项目查询失败: %s", exc)
+        return None
+
+
+async def list_projects(limit: int = 100) -> list[dict[str, Any]]:
+    """按 id 倒序返回项目；查询失败返回空列表。"""
+    try:
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                select(Project).order_by(Project.id.desc()).limit(limit)
+            )
+            return [_project_to_dict(p) for p in result.scalars()]
+    except Exception as exc:  # noqa: BLE001 - 查询失败返回空，不阻断
+        logger.warning("项目列表查询失败: %s", exc)
+        return []
+
+
+async def update_project(
+    project_id: int, name: str, description: str | None = None
+) -> bool | None:
+    """按 id 更新项目名称/描述并刷新 updated_at。True / False 不存在 / None 库不可用。"""
+    try:
+        async with get_session_factory()() as session:
+            project = await session.get(Project, project_id)
+            if project is None:
+                return False
+            project.name = name
+            project.description = description
+            project.updated_at = _now()
+            await session.commit()
+            return True
+    except Exception as exc:  # noqa: BLE001 - 持久化失败不阻断主流程
+        logger.warning("项目更新失败: %s", exc)
+        return None
+
+
+async def delete_project(project_id: int) -> bool | None:
+    """同事务删除项目及其全部归属行。
+
+    仅删 project / project_document 两表数据库行，不碰 upload/ 文件、解析产物
+    与 Chroma 向量（文档生命周期由 DELETE /api/documents 链路负责）。
+    True 已删除 / False 不存在 / None 库不可用。
+    """
+    try:
+        async with get_session_factory()() as session:
+            project = await session.get(Project, project_id)
+            if project is None:
+                return False
+            await session.execute(
+                delete(ProjectDocument).where(
+                    ProjectDocument.project_id == project_id
+                )
+            )
+            await session.delete(project)
+            await session.commit()
+            return True
+    except Exception as exc:  # noqa: BLE001 - 持久化失败不阻断主流程
+        logger.warning("项目删除失败: %s", exc)
+        return None
+
+
+async def attach_document(
+    project_id: int,
+    doc_id: str,
+    bundle_role: str,
+    version_index: int = 0,
+) -> bool | None:
+    """挂载文档到项目：(project_id, doc_id) 已存在则 upsert 角色/版本，不插重复行。
+
+    True 成功 / False 项目不存在 / None 库不可用。仓储层不做文件系统校验。
+    """
+    try:
+        async with get_session_factory()() as session:
+            project = await session.get(Project, project_id)
+            if project is None:
+                return False
+            result = await session.execute(
+                select(ProjectDocument).where(
+                    ProjectDocument.project_id == project_id,
+                    ProjectDocument.doc_id == doc_id,
+                )
+            )
+            doc = result.scalars().first()
+            if doc is None:
+                session.add(
+                    ProjectDocument(
+                        project_id=project_id,
+                        doc_id=doc_id,
+                        bundle_role=bundle_role,
+                        version_index=version_index,
+                        created_at=_now(),
+                    )
+                )
+            else:
+                doc.bundle_role = bundle_role
+                doc.version_index = version_index
+            await session.commit()
+            return True
+    except Exception as exc:  # noqa: BLE001 - 持久化失败不阻断主流程
+        logger.warning("文档挂载失败: %s", exc)
+        return None
+
+
+async def detach_document(project_id: int, doc_id: str) -> bool | None:
+    """移除一条项目-文档归属。True 成功 / False 归属不存在 / None 库不可用。"""
+    try:
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                select(ProjectDocument).where(
+                    ProjectDocument.project_id == project_id,
+                    ProjectDocument.doc_id == doc_id,
+                )
+            )
+            doc = result.scalars().first()
+            if doc is None:
+                return False
+            await session.delete(doc)
+            await session.commit()
+            return True
+    except Exception as exc:  # noqa: BLE001 - 持久化失败不阻断主流程
+        logger.warning("文档卸载失败: %s", exc)
+        return None
+
+
+async def list_project_documents(project_id: int) -> list[dict[str, Any]]:
+    """按 id 正序列出项目下的归属文档；查询失败返回空列表。"""
+    try:
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                select(ProjectDocument)
+                .where(ProjectDocument.project_id == project_id)
+                .order_by(ProjectDocument.id)
+            )
+            return [_project_doc_to_dict(d) for d in result.scalars()]
+    except Exception as exc:  # noqa: BLE001 - 查询失败返回空，不阻断
+        logger.warning("项目文档查询失败: %s", exc)
+        return []
 
 # ---- 同步包装：供 Celery worker / 线程池 / 同步端点调用 ----
 

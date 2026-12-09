@@ -26,6 +26,12 @@ from api.schemas import (
     ParseAccepted,
     PlaceholderFillRequest,
     PlaceholderFillResponse,
+    ProjectCreate,
+    ProjectDetail,
+    ProjectDocumentAttach,
+    ProjectDocumentItem,
+    ProjectItem,
+    ProjectUpdate,
     SectionDetail,
     SectionInfo,
     SectionRewriteRequest,
@@ -35,12 +41,20 @@ from api.schemas import (
 from src.config import settings
 from src.db.profile_sanitize import sanitize_task_for_api
 from src.db.repository import (
+    attach_document,
+    create_project,
     delete_profile,
+    delete_project,
+    detach_document,
+    get_project,
     get_task,
     list_profiles,
+    list_project_documents,
+    list_projects,
     list_tasks,
     save_profile,
     update_profile,
+    update_project,
 )
 from src.errors import BidWriteError, IngestError
 from src.observability import job_trace
@@ -367,6 +381,117 @@ async def delete_bidder_profile(profile_id: int) -> dict[str, bool]:
     return {"deleted": True}
 
 
+# ---- 项目容器与项目-文档归属（T-098，同步 CRUD，不进异步任务后端） ----
+
+
+@router.get("/projects", response_model=list[ProjectItem])
+async def list_project_entries(limit: int = 100) -> list[ProjectItem]:
+    """项目列表（id 倒序）；库不可用时仓储返回空列表，接口不返 503。"""
+    projects = await list_projects(limit=limit)
+    return [ProjectItem(**item) for item in projects]
+
+
+@router.post("/projects", response_model=ProjectItem, status_code=201)
+async def create_project_entry(body: ProjectCreate) -> ProjectItem:
+    """创建项目。仓储返回 None 表示数据库不可用。"""
+    project_id = await create_project(body.name, body.description)
+    if project_id is None:
+        raise HTTPException(503, "数据库不可用，项目未保存")
+    return ProjectItem(
+        id=project_id, name=body.name, description=body.description
+    )
+
+
+@router.get("/projects/{project_id}", response_model=ProjectDetail)
+async def get_project_entry(project_id: int) -> ProjectDetail:
+    """项目详情，含归属文档列表。"""
+    project = await get_project(project_id)
+    if project is None:
+        raise HTTPException(404, "项目不存在")
+    documents = await list_project_documents(project_id)
+    return ProjectDetail(
+        **project,
+        documents=[ProjectDocumentItem(**item) for item in documents],
+    )
+
+
+@router.put("/projects/{project_id}", response_model=ProjectItem)
+async def update_project_entry(
+    project_id: int, body: ProjectUpdate
+) -> ProjectItem:
+    updated = await update_project(project_id, body.name, body.description)
+    if updated is None:
+        raise HTTPException(503, "数据库不可用")
+    if not updated:
+        raise HTTPException(404, "项目不存在")
+    return ProjectItem(
+        id=project_id, name=body.name, description=body.description
+    )
+
+
+@router.delete("/projects/{project_id}")
+async def delete_project_entry(project_id: int) -> dict[str, bool]:
+    """删除项目及其文档归属行。
+
+    删除范围仅限 project / project_document 两表的数据库行，不删 upload/
+    原始文件、解析产物或 Chroma 向量；文档与向量的生命周期由
+    DELETE /api/documents/{doc_id} 链路负责。
+    """
+    deleted = await delete_project(project_id)
+    if deleted is None:
+        raise HTTPException(503, "数据库不可用")
+    if not deleted:
+        raise HTTPException(404, "项目不存在")
+    return {"deleted": True}
+
+
+@router.post(
+    "/projects/{project_id}/documents",
+    response_model=ProjectDocumentItem,
+    status_code=201,
+)
+async def attach_project_document(
+    project_id: int, body: ProjectDocumentAttach
+) -> ProjectDocumentItem:
+    """挂载已解析文档到项目。
+
+    路由层先校验项目存在与 PARSED_DIR 下 manifest 存在（仓储层保持纯存储，
+    不碰文件系统），再按 (project_id, doc_id) upsert 归属关系。
+    """
+    project = await get_project(project_id)
+    if project is None:
+        raise HTTPException(404, "项目不存在")
+    if not (PARSED_DIR / body.doc_id / "manifest.json").is_file():
+        raise HTTPException(404, "文档不存在或尚未解析")
+    attached = await attach_document(
+        project_id, body.doc_id, body.bundle_role, body.version_index
+    )
+    if attached is None:
+        raise HTTPException(503, "数据库不可用")
+    if not attached:
+        raise HTTPException(404, "项目不存在")
+    return ProjectDocumentItem(
+        doc_id=body.doc_id,
+        bundle_role=body.bundle_role,
+        version_index=body.version_index,
+    )
+
+
+@router.delete("/projects/{project_id}/documents/{doc_id}")
+async def detach_project_document(
+    project_id: int,
+    doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}$")],
+) -> dict[str, bool]:
+    """移除一条项目-文档归属（只删归属行，不删文档本身）。"""
+    detached = await detach_document(project_id, doc_id)
+    if detached is None:
+        raise HTTPException(503, "数据库不可用")
+    if not detached:
+        raise HTTPException(404, "项目或文档归属不存在")
+    return {"deleted": True}
+
+
+@router.delete("/documents/{doc_id}")
 @router.delete("/documents/{doc_id}")
 def delete_document(
     doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}$")],

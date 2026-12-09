@@ -1,7 +1,7 @@
 """接口响应模型（与 `docs/api-contract.md` §7 接口规范对齐）。"""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -365,3 +365,63 @@ class ProfileSchemaResponse(BaseModel):
     doc_type: str = ""
     fields: dict[str, ProfileSchemaItem]
     inferred_from: list[str] = Field(default_factory=list)
+
+
+# ---------- 项目与项目-文档归属 schema（T-098） ----------
+BundleRole = Literal["main_tender", "addendum", "boq", "drawings", "other"]
+
+
+class ProjectCreate(BaseModel):
+    """创建项目：名称 strip 后 1–255 非空；描述可空，纯空白归一为 None。"""
+
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("项目名称不能为空")
+        return stripped
+
+    @field_validator("description")
+    @classmethod
+    def _normalize_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
+
+
+class ProjectUpdate(ProjectCreate):
+    """更新项目：字段约束同创建。"""
+
+
+class ProjectItem(BaseModel):
+    id: int
+    name: str
+    description: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ProjectDocumentAttach(BaseModel):
+    """挂载文档请求：doc_id 白名单正则 + bundle_role 五值枚举 + 版本号非负。"""
+
+    doc_id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    bundle_role: BundleRole
+    version_index: int = Field(default=0, ge=0)
+
+
+class ProjectDocumentItem(BaseModel):
+    doc_id: str
+    bundle_role: BundleRole
+    version_index: int
+    created_at: str | None = None
+
+
+class ProjectDetail(ProjectItem):
+    """项目详情：列表项 + 归属文档列表。"""
+
+    documents: list[ProjectDocumentItem] = []
