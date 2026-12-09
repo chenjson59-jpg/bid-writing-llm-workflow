@@ -16,7 +16,11 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    # 仅用于类型注解；运行时以鸭子属性访问 view.superseded，避免运行时跨包硬耦合
+    from src.extraction.multidoc import EffectiveView
 
 # ---- 事实类型 ----
 FACT_BUDGET = "budget"
@@ -28,6 +32,35 @@ FACT_TENDER_NO = "tender_no"
 
 LEDGER_VERSION = 1
 LEDGER_SOURCE = "deterministic_v1"
+
+# 事实类型规范顺序：冲突输出等需要确定性排序的场景统一使用
+FACT_TYPES = (
+    FACT_BUDGET,
+    FACT_DEPOSIT,
+    FACT_DURATION,
+    FACT_VALIDITY,
+    FACT_PROJECT_NAME,
+    FACT_TENDER_NO,
+)
+
+# bundle 角色处理优先级（字面值对齐 multidoc.BUNDLE_ROLES，未知角色排末位）
+_ROLE_ORDER = {
+    "main_tender": 0,
+    "addendum": 1,
+    "boq": 2,
+    "drawings": 3,
+    "other": 4,
+}
+_UNKNOWN_ROLE_ORDER = 9
+
+# T-101 生效视图 clause_key 到本模块事实类型的确定性映射；
+# bid_deadline/bid_open_place 在六类事实中无对应类型，刻意不映射
+_CLAUSE_FIELD_TO_FACT_TYPE = {
+    "budget_amount": FACT_BUDGET,
+    "project_name": FACT_PROJECT_NAME,
+    "tender_no": FACT_TENDER_NO,
+}
+_BASIC_LOCATION_PREFIX = "basic."
 
 # ---- 标准单位 ----
 UNIT_YUAN = "元"
@@ -100,6 +133,15 @@ def canonical_duration_value(number: str) -> str:
     return format(Decimal(number), "f")
 
 
+@dataclass(frozen=True)
+class FactSource:
+    """一条事实的单个来源：文档、归属角色与文档内位置（旧 Fact.source 语义）。"""
+
+    doc_id: str
+    bundle_role: str
+    location: str
+
+
 @dataclass
 class Fact:
     """一条强约束事实。"""
@@ -112,13 +154,18 @@ class Fact:
     source: str
     confidence: float
     reviewed: bool = False
+    # T-102 纯加法：多来源台账记录全部来源；单文档入口默认空元组，旧构造零影响
+    sources: tuple[FactSource, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if len(self.raw_text) > _MAX_RAW:
             self.raw_text = self.raw_text[:_MAX_RAW]
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        # asdict 保留 tuple 形状，显式规整为 list，固定 JSON 契约（规格 §5）
+        payload["sources"] = list(payload["sources"])
+        return payload
 
 
 @dataclass
@@ -126,6 +173,8 @@ class FactLedger:
     """全局事实表；空表时规则检查整体跳过。"""
 
     facts: list[Fact] = field(default_factory=list)
+    # T-102 纯加法：同类型异值冲突的显式标记，旧产物缺键时为空元组
+    conflicts: tuple[FactConflict, ...] = field(default_factory=tuple)
 
     @property
     def is_empty(self) -> bool:
@@ -139,6 +188,15 @@ class FactLedger:
             "version": LEDGER_VERSION,
             "ledger_source": LEDGER_SOURCE,
             "facts": [f.to_dict() for f in self.facts],
+            "conflicts": [
+                {
+                    "fact_type": conflict.fact_type,
+                    "values": list(conflict.values),
+                    "units": list(conflict.units),
+                    "sources": [asdict(source) for source in conflict.sources],
+                }
+                for conflict in self.conflicts
+            ],
         }
 
     @classmethod
@@ -160,9 +218,66 @@ class FactLedger:
                     source=str(item.get("source") or ""),
                     confidence=float(item.get("confidence") or 0.0),
                     reviewed=bool(item.get("reviewed")),
+                    sources=_parse_sources(item.get("sources")),
                 )
             )
-        return cls(facts=facts)
+        return cls(facts=facts, conflicts=_parse_conflicts(raw.get("conflicts")))
+
+
+@dataclass(frozen=True)
+class FactConflict:
+    """同类型异值冲突的显式标记；事实本身仍全部保留，不做裁决。"""
+
+    fact_type: str
+    values: tuple[str, ...]
+    units: tuple[str, ...]
+    sources: tuple[FactSource, ...]
+
+
+def _parse_sources(raw: Any) -> tuple[FactSource, ...]:
+    """容错解析来源列表；非序列、脏元素或缺 doc_id 逐条跳过。"""
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    sources: list[FactSource] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        doc_id = str(item.get("doc_id") or "").strip()
+        if not doc_id:
+            continue
+        sources.append(
+            FactSource(
+                doc_id=doc_id,
+                bundle_role=str(item.get("bundle_role") or ""),
+                location=str(item.get("location") or ""),
+            )
+        )
+    return tuple(sources)
+
+
+def _parse_conflicts(raw: Any) -> tuple[FactConflict, ...]:
+    """容错解析冲突列表；旧产物缺键或形状非法时得到空元组。"""
+    if not isinstance(raw, list):
+        return ()
+    conflicts: list[FactConflict] = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("fact_type"):
+            continue
+        values = item.get("values")
+        units = item.get("units")
+        if not isinstance(values, (list, tuple)) or not isinstance(
+            units, (list, tuple)
+        ):
+            continue
+        conflicts.append(
+            FactConflict(
+                fact_type=str(item["fact_type"]),
+                values=tuple(str(value) for value in values),
+                units=tuple(str(unit) for unit in units),
+                sources=_parse_sources(item.get("sources")),
+            )
+        )
+    return tuple(conflicts)
 
 
 class _LedgerBuilder:
@@ -332,3 +447,153 @@ def build_fact_ledger(tender: Any) -> FactLedger:
         _add_text_facts(builder, line, source)
 
     return builder.build()
+
+
+# ---- T-102 多来源事实台账 ----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SourcedTender:
+    """带 bundle 归属元数据的单文档事实输入；``tender`` 为 TenderDocument 或同形状鸭子对象。"""
+
+    doc_id: str
+    bundle_role: str
+    version_index: int
+    tender: Any
+
+    def __post_init__(self) -> None:
+        doc_id = str(self.doc_id).strip()
+        if not doc_id:
+            raise ValueError("doc_id 不得为空白")
+        if isinstance(self.version_index, bool) or not isinstance(
+            self.version_index, int
+        ):
+            raise TypeError("version_index 必须为 int")
+        if self.version_index < 0:
+            raise ValueError("version_index 必须为非负整数")
+        if self.tender is None:
+            raise ValueError("tender 不得为 None")
+        object.__setattr__(self, "doc_id", doc_id)
+        object.__setattr__(self, "bundle_role", str(self.bundle_role).strip())
+
+
+def _superseded_index(view: Any) -> set[tuple[str, str]]:
+    """从 T-101 生效视图提取 ``(doc_id, fact_type)`` 过滤索引；view=None 时为空。"""
+    if view is None:
+        return set()
+    index: set[tuple[str, str]] = set()
+    for record in getattr(view, "superseded", ()):
+        fact_type = _CLAUSE_FIELD_TO_FACT_TYPE.get(str(getattr(record, "field", "")))
+        if fact_type is None:
+            continue
+        index.add((str(getattr(record, "source_doc_id", "")), fact_type))
+    return index
+
+
+def _is_superseded(
+    doc_id: str, fact: Fact, superseded_index: set[tuple[str, str]]
+) -> bool:
+    """仅过滤有确定 clause_key 映射的扁平 ``basic.*`` 事实；文本扫描事实不臆造删除。"""
+    if not superseded_index or not fact.source.startswith(_BASIC_LOCATION_PREFIX):
+        return False
+    return (doc_id, fact.fact_type) in superseded_index
+
+
+def _build_conflicts(
+    facts: list[Fact], source_order: list[FactSource]
+) -> tuple[FactConflict, ...]:
+    """按 FACT_TYPES 固定顺序汇总异值冲突；来源按文档处理的全局首现顺序输出。"""
+    conflicts: list[FactConflict] = []
+    for fact_type in FACT_TYPES:
+        typed = [fact for fact in facts if fact.fact_type == fact_type]
+        if len({(fact.value, fact.unit) for fact in typed}) <= 1:
+            continue
+        values: list[str] = []
+        units: list[str] = []
+        seen_values: set[tuple[str, str]] = set()
+        candidate_sources: set[FactSource] = set()
+        for fact in typed:
+            value_key = (fact.value, fact.unit)
+            if value_key not in seen_values:
+                seen_values.add(value_key)
+                values.append(fact.value)
+                units.append(fact.unit)
+            candidate_sources.update(fact.sources)
+        sources = [source for source in source_order if source in candidate_sources]
+        conflicts.append(
+            FactConflict(
+                fact_type=fact_type,
+                values=tuple(values),
+                units=tuple(units),
+                sources=tuple(sources),
+            )
+        )
+    return tuple(conflicts)
+
+
+def build_project_fact_ledger(
+    documents: Any, view: EffectiveView | None = None
+) -> FactLedger:
+    """跨多文档确定性合并事实表（T-102），零 LLM、零 IO、零网络。
+
+    文档按 ``(角色优先级, version_index, doc_id)`` 固定序处理，单文档事实
+    复用 :func:`build_fact_ledger` 的全部既有规则；同
+    ``(fact_type, value, unit)`` 跨源去重并累积全部来源，异值冲突全部保留
+    并在 ``conflicts`` 显式标记。传入 T-101 ``EffectiveView`` 时，被标记
+    superseded 的扁平 ``basic.*`` 旧值不产生生效事实；``view=None`` 关闭
+    过滤。空输入返回空台账，不抛异常。
+    """
+    sourced = list(documents)
+    for doc in sourced:
+        if not isinstance(doc, SourcedTender):
+            raise TypeError("documents 元素必须为 SourcedTender")
+    if not sourced:
+        return FactLedger()
+
+    superseded_index = _superseded_index(view)
+    ordered = sorted(
+        sourced,
+        key=lambda d: (
+            _ROLE_ORDER.get(d.bundle_role, _UNKNOWN_ROLE_ORDER),
+            d.version_index,
+            d.doc_id,
+        ),
+    )
+
+    merged: dict[tuple[str, str, str], Fact] = {}
+    order: list[tuple[str, str, str]] = []
+    source_order: list[FactSource] = []
+    seen_sources: set[FactSource] = set()
+
+    for doc in ordered:
+        single = build_fact_ledger(doc.tender)
+        for fact in single.facts:
+            if _is_superseded(doc.doc_id, fact, superseded_index):
+                continue
+            source = FactSource(doc.doc_id, doc.bundle_role, fact.source)
+            if source not in seen_sources:
+                seen_sources.add(source)
+                source_order.append(source)
+            key = (fact.fact_type, fact.value, fact.unit)
+            existing = merged.get(key)
+            if existing is None:
+                merged[key] = Fact(
+                    fact_type=fact.fact_type,
+                    label=fact.label,
+                    value=fact.value,
+                    unit=fact.unit,
+                    raw_text=fact.raw_text,
+                    source=fact.source,
+                    confidence=fact.confidence,
+                    reviewed=fact.reviewed,
+                    sources=(source,),
+                )
+                order.append(key)
+            elif source not in existing.sources:
+                existing.sources = (*existing.sources, source)
+
+    facts = [merged[key] for key in order]
+    return FactLedger(
+        facts=facts,
+        conflicts=_build_conflicts(facts, source_order),
+    )

@@ -1,6 +1,7 @@
 """全局事实表测试（T-029）：全部离线、纯函数，不依赖模型与文件系统。"""
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -11,10 +12,23 @@ from src.bid_writer.facts import (
     FACT_DURATION,
     FACT_PROJECT_NAME,
     FACT_TENDER_NO,
+    FACT_TYPES,
     FACT_VALIDITY,
     Fact,
+    FactConflict,
     FactLedger,
+    FactSource,
+    SourcedTender,
     build_fact_ledger,
+    build_project_fact_ledger,
+)
+from src.extraction.multidoc import (
+    ROLE_ADDENDUM,
+    ROLE_BOQ,
+    ROLE_MAIN,
+    BundleDocument,
+    ClauseEntry,
+    build_effective_view,
 )
 
 
@@ -219,6 +233,258 @@ def test_raw_text_truncated():
     )
     assert len(fact_ledger.facts[0].raw_text) <= 200
     assert isinstance(ledger, FactLedger)
+
+
+# ---- T-102 多来源事实台账（跨文档去重、来源溯源、superseded 联动、兼容）----
+
+
+def _sourced(doc_id, role, version, **kwargs):
+    return SourcedTender(doc_id, role, version, _tender(**kwargs))
+
+
+def _budget_view(main_value, add_value):
+    """T-101 生效视图：补遗同 clause_key 覆盖主文件预算。"""
+    documents = [
+        BundleDocument(
+            "doc-main",
+            ROLE_MAIN,
+            0,
+            (ClauseEntry(clause_key="budget_amount", value=main_value, source_doc_id="doc-main"),),
+        ),
+        BundleDocument(
+            "doc-add1",
+            ROLE_ADDENDUM,
+            1,
+            (ClauseEntry(clause_key="budget_amount", value=add_value, source_doc_id="doc-add1"),),
+        ),
+    ]
+    return build_effective_view(documents)
+
+
+def test_project_ledger_empty_documents_returns_empty():
+    ledger = build_project_fact_ledger([])
+    assert ledger.is_empty is True
+    assert ledger.to_dict()["facts"] == []
+    assert ledger.conflicts == ()
+
+
+def test_project_ledger_single_document_attaches_source():
+    ledger = build_project_fact_ledger(
+        [_sourced("doc-main", ROLE_MAIN, 0, budget_amount="437.677万元")]
+    )
+    single = build_fact_ledger(_tender(budget_amount="437.677万元"))
+    fact = ledger.by_type(FACT_BUDGET)[0]
+    assert _values(ledger, FACT_BUDGET) == _values(single, FACT_BUDGET)
+    assert fact.sources == (
+        FactSource("doc-main", ROLE_MAIN, "basic.budget_amount"),
+    )
+    # 旧字段保留首现 location，旧消费者口径不变
+    assert fact.source == "basic.budget_amount"
+
+
+def test_same_fact_across_documents_deduped_with_all_sources():
+    docs = [
+        _sourced("doc-main", ROLE_MAIN, 0, budget_amount="500万元"),
+        _sourced("doc-add1", ROLE_ADDENDUM, 1, budget_amount="500万元"),
+    ]
+    ledger = build_project_fact_ledger(docs)
+    facts = ledger.by_type(FACT_BUDGET)
+    assert len(facts) == 1
+    assert facts[0].sources == (
+        FactSource("doc-main", ROLE_MAIN, "basic.budget_amount"),
+        FactSource("doc-add1", ROLE_ADDENDUM, "basic.budget_amount"),
+    )
+    assert ledger.conflicts == ()
+
+
+def test_conflicting_values_all_kept_and_marked():
+    docs = [
+        _sourced("doc-main", ROLE_MAIN, 0, budget_amount="437.677万元"),
+        _sourced("doc-add1", ROLE_ADDENDUM, 1, budget_amount="500万元"),
+    ]
+    ledger = build_project_fact_ledger(docs, view=None)
+    assert sorted(v for v, _ in _values(ledger, FACT_BUDGET)) == [
+        "4376770.00",
+        "5000000.00",
+    ]
+    conflict = next(c for c in ledger.conflicts if c.fact_type == FACT_BUDGET)
+    assert isinstance(conflict, FactConflict)
+    assert tuple(sorted(conflict.values)) == ("4376770.00", "5000000.00")
+    assert set(conflict.units) == {"元"}
+    assert {s.doc_id for s in conflict.sources} == {"doc-main", "doc-add1"}
+
+
+def test_superseded_basic_fact_produces_no_effective_entry():
+    view = _budget_view("437.677万元", "500万元")
+    # 前置：T-101 视图确实把主文件旧值留痕为 superseded
+    assert [(s.field, s.source_doc_id) for s in view.superseded] == [
+        ("budget_amount", "doc-main")
+    ]
+    docs = [
+        _sourced("doc-main", ROLE_MAIN, 0, budget_amount="437.677万元"),
+        _sourced("doc-add1", ROLE_ADDENDUM, 1, budget_amount="500万元"),
+    ]
+    ledger = build_project_fact_ledger(docs, view=view)
+    assert _values(ledger, FACT_BUDGET) == [("5000000.00", "元")]
+    assert ledger.by_type(FACT_BUDGET)[0].sources[0].doc_id == "doc-add1"
+    # 旧值被过滤，不制造伪冲突
+    assert ledger.conflicts == ()
+
+
+def test_superseded_filter_does_not_touch_text_scan_facts():
+    view = _budget_view("437.677万元", "500万元")
+    docs = [
+        _sourced(
+            "doc-main",
+            ROLE_MAIN,
+            0,
+            budget_amount="437.677万元",
+            technical_requirements=["本项目预算金额 100 万元。"],
+        ),
+        _sourced("doc-add1", ROLE_ADDENDUM, 1, budget_amount="500万元"),
+    ]
+    ledger = build_project_fact_ledger(docs, view=view)
+    values = {v for v, _ in _values(ledger, FACT_BUDGET)}
+    # 扁平旧值被过滤；补遗新值生效；文本扫描事实不被臆造删除
+    assert values == {"1000000.00", "5000000.00"}
+    text_fact = next(f for f in ledger.by_type(FACT_BUDGET) if f.value == "1000000.00")
+    assert text_fact.sources[0].location == "technical_requirements[0]"
+
+
+def test_view_none_keeps_superseded_value_as_conflict():
+    docs = [
+        _sourced("doc-main", ROLE_MAIN, 0, budget_amount="437.677万元"),
+        _sourced("doc-add1", ROLE_ADDENDUM, 1, budget_amount="500万元"),
+    ]
+    ledger = build_project_fact_ledger(docs)
+    # 无视图不过滤：旧值保留，与新值形成冲突且全部保留
+    assert {v for v, _ in _values(ledger, FACT_BUDGET)} == {
+        "4376770.00",
+        "5000000.00",
+    }
+    assert [c.fact_type for c in ledger.conflicts] == [FACT_BUDGET]
+
+
+def test_independent_role_source_recorded():
+    ledger = build_project_fact_ledger(
+        [_sourced("doc-boq", ROLE_BOQ, 0, contract_highlights=["投标保证金：5万元。"])]
+    )
+    fact = ledger.by_type(FACT_DEPOSIT)[0]
+    assert fact.sources == (
+        FactSource("doc-boq", ROLE_BOQ, "contract_highlights[0]"),
+    )
+
+
+def test_project_ledger_order_independent_of_input_order():
+    first = _sourced("doc-main", ROLE_MAIN, 0, budget_amount="500万元")
+    second = _sourced(
+        "doc-add1", ROLE_ADDENDUM, 1, contract_highlights=["工期 180 日历天。"]
+    )
+    assert build_project_fact_ledger([first, second]).to_dict() == (
+        build_project_fact_ledger([second, first]).to_dict()
+    )
+
+
+def test_legacy_payload_without_sources_and_conflicts_deserializes():
+    legacy = {
+        "version": 1,
+        "ledger_source": "deterministic_v1",
+        "facts": [
+            {
+                "fact_type": "budget",
+                "label": "预算金额",
+                "value": "5000000.00",
+                "unit": "元",
+                "raw_text": "500万元",
+                "source": "basic.budget_amount",
+                "confidence": 1.0,
+            }
+        ],
+    }
+    ledger = FactLedger.from_dict(legacy)
+    assert ledger.facts[0].sources == ()
+    assert ledger.conflicts == ()
+    assert ledger.facts[0].value == "5000000.00"
+
+
+def test_project_ledger_roundtrip_contains_sources_and_conflicts():
+    docs = [
+        _sourced("doc-main", ROLE_MAIN, 0, budget_amount="437.677万元"),
+        _sourced("doc-add1", ROLE_ADDENDUM, 1, budget_amount="500万元"),
+    ]
+    ledger = build_project_fact_ledger(docs)
+    payload = ledger.to_dict()
+    json.dumps(payload, ensure_ascii=False)
+    assert payload["version"] == 1
+    assert "sources" in payload["facts"][0]
+    assert payload["conflicts"][0]["fact_type"] == FACT_BUDGET
+    restored = FactLedger.from_dict(payload)
+    assert restored.conflicts == ledger.conflicts
+    assert restored.facts[0].sources == ledger.facts[0].sources
+
+
+def test_conflict_order_follows_fact_types():
+    # 同时存在 budget 与 duration 两类冲突时，输出顺序遵循 FACT_TYPES 常量
+    docs = [
+        _sourced(
+            "doc-main",
+            ROLE_MAIN,
+            0,
+            budget_amount="100万元",
+            contract_highlights=["工期 180 日历天。"],
+        ),
+        _sourced(
+            "doc-add1",
+            ROLE_ADDENDUM,
+            1,
+            budget_amount="200万元",
+            contract_highlights=["工期 200 日历天。"],
+        ),
+    ]
+    ledger = build_project_fact_ledger(docs)
+    conflict_types = [c.fact_type for c in ledger.conflicts]
+    expected = [name for name in FACT_TYPES if name in conflict_types]
+    assert conflict_types == expected
+    assert conflict_types == [FACT_BUDGET, FACT_DURATION]
+
+
+def test_sourced_tender_validation():
+    with pytest.raises(ValueError):
+        _sourced(" ", ROLE_MAIN, 0)
+    with pytest.raises(ValueError):
+        _sourced("doc", ROLE_MAIN, -1)
+    with pytest.raises(TypeError):
+        _sourced("doc", ROLE_MAIN, True)
+    with pytest.raises(ValueError):
+        SourcedTender("doc", ROLE_MAIN, 0, None)
+
+
+def test_text_scan_location_preserved_in_fact_source():
+    ledger = build_project_fact_ledger(
+        [_sourced("doc-main", ROLE_MAIN, 0, contract_highlights=["工期 180 日历天。"])]
+    )
+    fact = ledger.by_type(FACT_DURATION)[0]
+    assert fact.source == "contract_highlights[0]"
+    assert fact.sources[0].location == "contract_highlights[0]"
+
+
+def test_conflict_sources_union_dedup():
+    docs = [
+        _sourced("doc-main", ROLE_MAIN, 0, budget_amount="100万元"),
+        _sourced("doc-add1", ROLE_ADDENDUM, 1, budget_amount="200万元"),
+        _sourced("doc-add2", ROLE_ADDENDUM, 2, budget_amount="100万元"),
+    ]
+    ledger = build_project_fact_ledger(docs)
+    conflict = next(c for c in ledger.conflicts if c.fact_type == FACT_BUDGET)
+    assert [s.doc_id for s in conflict.sources] == [
+        "doc-main",
+        "doc-add1",
+        "doc-add2",
+    ]
+    fact_100 = next(
+        f for f in ledger.by_type(FACT_BUDGET) if f.value == "1000000.00"
+    )
+    assert [s.doc_id for s in fact_100.sources] == ["doc-main", "doc-add2"]
 
 
 if __name__ == "__main__":
