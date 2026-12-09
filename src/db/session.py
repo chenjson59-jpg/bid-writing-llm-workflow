@@ -61,7 +61,11 @@ def set_session_factory(factory: async_sessionmaker[AsyncSession] | None) -> Non
 
 
 async def init_db() -> None:
-    """建表（幂等）。第一期仅两张表，无迁移历史，用 create_all 即可。"""
+    """建表（幂等）：按当前 ORM 元数据 create_all 全部表，已存在的表跳过。
+
+    Alembic 迁移（migrations/，链 0001_baseline → 0002_projects）是显式运维
+    动作，应用启动不会自动执行，本函数不替代迁移。
+    """
     if not settings.database_url:
         return
     async with get_engine().begin() as conn:
