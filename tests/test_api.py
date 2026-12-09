@@ -1,4 +1,5 @@
 """接口层测试：状态映射、进度节流、上传校验与端点。"""
+import asyncio
 import hashlib
 import json
 import time
@@ -744,6 +745,164 @@ def test_delete_document_vector_failure_keeps_files(client, local_backend, monke
     resp = client.delete(f"/api/documents/{_DOC_ID}")
     assert resp.status_code == 503
     # 向量失败时磁盘文件必须保留，允许用户重试
+    assert parsed.is_dir()
+    assert original.is_file()
+
+
+def test_delete_document_cascades_project_memberships(
+    client, local_backend, monkeypatch, tmp_path
+):
+    """T-103：删文档后该 doc_id 的全部 project_document 归属行必须级联消失。"""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from api import routes
+    from src.config import settings
+    from src.db import Base
+    from src.db.models import ProjectDocument
+
+    db_file = tmp_path / "membership.db"
+    url = f"sqlite+aiosqlite:///{db_file}"
+    now = datetime.now(UTC)
+    other_doc = "fedcba9876543210"
+
+    async def _seed() -> None:
+        engine = create_async_engine(url)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            session.add_all(
+                [
+                    ProjectDocument(
+                        project_id=1,
+                        doc_id=_DOC_ID,
+                        bundle_role="main_tender",
+                        version_index=0,
+                        created_at=now,
+                    ),
+                    ProjectDocument(
+                        project_id=2,
+                        doc_id=_DOC_ID,
+                        bundle_role="addendum",
+                        version_index=1,
+                        created_at=now,
+                    ),
+                    ProjectDocument(
+                        project_id=1,
+                        doc_id=other_doc,
+                        bundle_role="bill_of_quantities",
+                        version_index=0,
+                        created_at=now,
+                    ),
+                ]
+            )
+            await session.commit()
+        await engine.dispose()
+
+    asyncio.run(_seed())
+    # conftest 默认清空 database_url；本用例接入临时 SQLite 验证真实仓储链路
+    monkeypatch.setattr(settings, "database_url", url)
+
+    parsed = local_backend / "upload" / "parsed" / _DOC_ID
+    parsed.mkdir(parents=True)
+    (parsed / "content.md").write_text("# 内容", encoding="utf-8")
+    files = local_backend / "upload" / "files"
+    files.mkdir(parents=True)
+    original = files / f"{_DOC_ID}_a.pdf"
+    original.write_bytes(b"%PDF-1.4")
+
+    vector_calls: list[str] = []
+    monkeypatch.setattr(
+        routes,
+        "delete_document_vectors",
+        lambda doc_id: vector_calls.append(doc_id) or 0,
+    )
+
+    resp = client.delete(f"/api/documents/{_DOC_ID}")
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] is True
+    assert vector_calls == [_DOC_ID]
+    assert not parsed.exists()
+    assert not original.exists()
+
+    async def _remaining() -> list[tuple[int, str]]:
+        engine = create_async_engine(url)
+        try:
+            async with engine.connect() as conn:
+                result = await conn.execute(
+                    text("SELECT project_id, doc_id FROM project_document ORDER BY id")
+                )
+                return [(row[0], row[1]) for row in result.all()]
+        finally:
+            await engine.dispose()
+
+    # 目标 doc_id 两行（跨项目）消失，其他 doc_id 行保留
+    assert asyncio.run(_remaining()) == [(1, other_doc)]
+
+
+def test_delete_document_order_vectors_memberships_then_disk(
+    client, local_backend, monkeypatch
+):
+    """T-103：删除顺序固定为向量 → 归属 → 磁盘；归属清理执行时文件必须仍在。"""
+    from api import routes
+
+    sequence: list[str] = []
+    monkeypatch.setattr(
+        routes,
+        "delete_document_vectors",
+        lambda doc_id: sequence.append("vectors") or 2,
+    )
+
+    parsed = local_backend / "upload" / "parsed" / _DOC_ID
+    parsed.mkdir(parents=True)
+    (parsed / "content.md").write_text("# 内容", encoding="utf-8")
+
+    def _cleanup_memberships(doc_id: str) -> int:
+        sequence.append("memberships")
+        # 归属清理严格先于磁盘删除：此刻解析目录必须仍存在
+        assert parsed.is_dir()
+        return 1
+
+    monkeypatch.setattr(routes, "delete_document_memberships_sync", _cleanup_memberships)
+
+    resp = client.delete(f"/api/documents/{_DOC_ID}")
+    assert resp.status_code == 200
+    assert sequence == ["vectors", "memberships"]
+    assert not parsed.exists()
+
+
+def test_delete_document_membership_failure_keeps_files(
+    client, local_backend, monkeypatch
+):
+    """T-103：归属清理失败返回 503，磁盘文件保留；向量步骤已执行，凭幂等可重试。"""
+    from api import routes
+
+    vector_calls: list[str] = []
+    monkeypatch.setattr(
+        routes,
+        "delete_document_vectors",
+        lambda doc_id: vector_calls.append(doc_id) or 1,
+    )
+    monkeypatch.setattr(
+        routes, "delete_document_memberships_sync", lambda doc_id: None
+    )
+
+    parsed = local_backend / "upload" / "parsed" / _DOC_ID
+    parsed.mkdir(parents=True)
+    (parsed / "content.md").write_text("# 内容", encoding="utf-8")
+    files = local_backend / "upload" / "files"
+    files.mkdir(parents=True)
+    original = files / f"{_DOC_ID}_a.pdf"
+    original.write_bytes(b"%PDF-1.4")
+
+    resp = client.delete(f"/api/documents/{_DOC_ID}")
+    assert resp.status_code == 503
+    assert "归属" in resp.json()["detail"]
+    assert vector_calls == [_DOC_ID]
+    # 归属失败时磁盘现场完整保留，允许重试同一请求
     assert parsed.is_dir()
     assert original.is_file()
 

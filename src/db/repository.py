@@ -436,6 +436,27 @@ async def list_document_projects(doc_id: str) -> list[dict[str, Any]]:
         return [_project_doc_to_dict(d) for d in result.scalars()]
 
 
+async def delete_document_memberships(doc_id: str) -> int | None:
+    """按 doc_id 删除全部项目-文档归属行（T-103），返回删除行数。
+
+    - 单事务 DELETE ... WHERE doc_id = :doc_id，可跨项目删除该文档的全部归属，
+      不触碰 project 行、文件系统与向量库；
+    - 无匹配行返回 0，天然幂等，重复调用不报错；
+    - 失败口径与 profiles/项目仓储一致：try/except + warning 不抛出，
+      库不可用返回 None（区别于健康的 0 行）。
+    """
+    try:
+        async with get_session_factory()() as session:
+            result = await session.execute(
+                delete(ProjectDocument).where(ProjectDocument.doc_id == doc_id)
+            )
+            await session.commit()
+            return result.rowcount
+    except Exception as exc:  # noqa: BLE001 - 持久化失败不阻断主流程
+        logger.warning("项目归属清理失败: %s", exc)
+        return None
+
+
 # ---- 同步包装：供 Celery worker / 线程池 / 同步端点调用 ----
 
 def upsert_task_sync(**kwargs: Any) -> None:
@@ -457,3 +478,17 @@ def save_profile_sync(company_name: str, data: dict[str, Any]) -> None:
 
 def list_profiles_sync(limit: int = 100) -> list[dict[str, Any]]:
     return run_isolated(list_profiles(limit=limit)) or []
+
+
+def delete_document_memberships_sync(doc_id: str) -> int | None:
+    """同步上下文归属清理（T-103）：路由线程池与 cleanup 脚本的唯一共用入口。
+
+    未配置 database_url 时不可能存在归属行，直接返回 0（无库降级是受支持形态，
+    不得误报为故障）；配置库后经 run_isolated 在独立事件循环/引擎中执行，
+    故障由 run_isolated 统一收敛为 None。
+    """
+    from src.config import settings
+
+    if not settings.database_url:
+        return 0
+    return run_isolated(delete_document_memberships(doc_id))
