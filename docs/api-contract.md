@@ -1051,7 +1051,77 @@ Chroma 两个已知集合中该 `doc_id` 的片段 → 删除解析目录与原�
 `skipped_locked` 并在响应中返回 200。旧产物（无 `sections/`）先经既有
 `ensure_sections` 反推补齐后再回填，行为与单章编辑一致。
 
-#### 7.11 错误码汇总
+#### 7.11 项目与项目文档（T-098）
+
+项目是多文档聚合容器：一个项目下可挂载主招标文件、补遗、工程量清单、图纸等多份
+已解析文档，挂载关系记录 `bundle_role`（`main_tender` / `addendum` / `boq` /
+`drawings` / `other`）与 `version_index`（非负整数，默认 0）。项目与归属关系均存
+数据库，同步 CRUD，不进 Celery/local 异步任务后端。
+
+| 方法 | 路径 | 说明 | 成功码 |
+|---|---|---|---|
+| GET | `/api/projects` | 项目列表，按 id 倒序；库不可用返回空数组 | 200 |
+| POST | `/api/projects` | 创建项目 | 201 |
+| GET | `/api/projects/{project_id}` | 项目详情，含 `documents` 归属列表 | 200 |
+| PUT | `/api/projects/{project_id}` | 更新项目名称/描述 | 200 |
+| DELETE | `/api/projects/{project_id}` | 删除项目及其归属行（仅数据库行） | 200 |
+| POST | `/api/projects/{project_id}/documents` | 挂载已解析文档 | 201 |
+| DELETE | `/api/projects/{project_id}/documents/{doc_id}` | 移除文档归属（不删文档本身） | 200 |
+
+`POST /api/projects` / `PUT /api/projects/{project_id}` 请求体：
+
+```json
+{ "name": "示例招标项目", "description": "可选，纯空白归一为 null" }
+```
+
+规则：`name` strip 后必须为 1–255 非空字符串，全空白返回 422；`description` 可空、
+最长 2000。项目对象：
+
+```json
+{
+  "id": 1,
+  "name": "示例招标项目",
+  "description": null,
+  "created_at": "2026-12-09T10:00:00+08:00",
+  "updated_at": null
+}
+```
+
+`POST /api/projects/{project_id}/documents` 请求体：
+
+```json
+{ "doc_id": "0123456789abcdef", "bundle_role": "main_tender", "version_index": 0 }
+```
+
+规则：
+
+- `doc_id` 必须匹配 `^[0-9a-f]{16}$`，否则 422；`bundle_role` 必须是五值枚举之一，
+  否则 422；`version_index` 必须为非负整数，否则 422；
+- 路由层校验 `upload/parsed/<doc_id>/manifest.json` 存在（文档已解析）；manifest
+  不存在返回 404，且不写任何归属数据；
+- 同一 `(project_id, doc_id)` 重复挂载为 upsert：更新 `bundle_role` /
+  `version_index`，不产生重复行。
+
+状态码矩阵：
+
+| 状态码 | 触发条件 |
+|---|---|
+| 200 / 201 | 成功 |
+| 404 | 项目不存在；挂载目标文档无 manifest（未解析）；卸载的归属关系不存在 |
+| 422 | `name` 全空白/超长、`doc_id` 不符 16 位小写 hex、`bundle_role` 非枚举、`version_index` 为负、`project_id` 非整数 |
+| 503 | 写操作仓储返回 `None`（数据库不可用）；列表/详情查询失败按空/不存在降级，不返 503 |
+
+删除范围声明（对齐 §14 与 AGENTS.md §6）：
+
+- `DELETE /api/projects/{project_id}` 在同一事务内删除 `project` 行及其全部
+  `project_document` 归属行，**不删除** `upload/` 原始文件、解析产物或 Chroma
+  向量；文档与向量的生命周期仍由 `DELETE /api/documents/{doc_id}` 负责；
+- `DELETE /api/projects/{project_id}/documents/{doc_id}` 只删归属行，文档本身
+  及其向量保持不变；
+- 当前无数据库外键：已挂载文档若事后经 `/documents` 接口删除，归属行保留，
+  属于已知边界，由后续多文档聚合卡评估清理钩子。
+
+#### 7.12 错误码汇总
 
 | 状态码 | 含义 | 前端处理建议 |
 |---|---|---|

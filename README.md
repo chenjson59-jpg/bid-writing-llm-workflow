@@ -222,6 +222,13 @@ uv run python -m api
 | POST | `/api/profiles` | 新建资料，公司名已存在时覆盖最近一条 |
 | PUT | `/api/profiles/{id}` | 覆盖指定资料 |
 | DELETE | `/api/profiles/{id}` | 删除资料；数据库不可用返回 **503** |
+| GET | `/api/projects` | 项目列表（读数据库，id 倒序；库不可用返回空数组） |
+| POST | `/api/projects` | 创建项目，返回 **201**；数据库不可用返回 **503** |
+| GET | `/api/projects/{id}` | 项目详情，含归属文档 `documents` 列表；不存在 **404** |
+| PUT | `/api/projects/{id}` | 更新项目名称/描述；不存在 **404**、库不可用 **503** |
+| DELETE | `/api/projects/{id}` | 同事务删除项目及其文档归属行（仅数据库行，不删文件与向量）；不存在 **404** |
+| POST | `/api/projects/{id}/documents` | 挂载已解析文档（校验 manifest，五值 `bundle_role`），返回 **201**；未解析 **404**、校验失败 **422** |
+| DELETE | `/api/projects/{id}/documents/{doc_id}` | 移除文档归属（不删文档本身）；归属不存在 **404** |
 | GET | `/api/health` | 健康检查，返回 `task_backend` / `broker_ok` / `worker_ok` / `queue_depth` |
 
 `/api/parse` 查询参数：`parser=auto|cloud|local`、`force`、`extract`、`ingest`
@@ -578,11 +585,12 @@ tmux 会话中。**只有 Redis 运行在 Docker 容器**，仓库内
 
 ### 数据库迁移（Alembic）
 
-持久化层（`task_history`、`bidder_profile` 两张表）已建立 Alembic baseline，迁移脚本在
-`migrations/`，配置在 `alembic.ini`（不写连接串）。baseline 与 ORM 元数据
-（`src/db/models.py`）逐字段一致，由 `tests/test_alembic_baseline.py` 离线守护：
+持久化层现有四张表（`task_history`、`bidder_profile`、`project`、`project_document`），
+迁移链为 `0001_baseline` → `0002_projects`，迁移脚本在 `migrations/`，配置在
+`alembic.ini`（不写连接串）。每个修订与 ORM 元数据（`src/db/models.py`）逐字段一致，由
+`tests/test_alembic_baseline.py` 与 `tests/test_alembic_0002_projects.py` 离线守护：
 `upgrade head` 与 `Base.metadata.create_all` 的结构 diff 为空、autogenerate 无剩余差异、
-`downgrade base` 可干净回滚。
+`downgrade base` 可干净回滚；0002 在含旧两表数据的临时库上验证为纯加法升级，旧数据无损。
 
 兼容期内应用启动仍走 `create_all`（`init_db`，幂等且库不可用仅告警），**不会**在启动时
 自动执行迁移；迁移是显式运维操作，从仓库根目录执行，URL 取自环境变量/`.env` 的
@@ -595,10 +603,11 @@ uv run alembic downgrade base                         # 回滚到初始（drop �
 uv run alembic revision --autogenerate -m "描述"      # 后续表结构变更生成新迁移
 ```
 
-已由 `create_all` 建表的存量库没有迁移版本记录，首次接入执行一次
-`uv run alembic stamp head`（只写入 baseline 版本戳、不执行任何 DDL），之后即可正常叠加
-后续迁移；该步骤不在应用启动时自动执行。全新空库直接 `upgrade head` 即可，与 `create_all`
-产物等价。
+仅有旧两表（`task_history`、`bidder_profile`）的存量 `create_all` 库没有迁移版本记录，
+首次接入先执行 `uv run alembic stamp 0001_baseline`（只写入版本戳、不执行 DDL），再
+`uv run alembic upgrade head` 叠加 0002 的两张新表；**不要**直接 `stamp head`，否则会跳过
+0002 导致新表缺失。已经在 baseline 阶段 stamp 过 `0001_baseline` 的库直接 `upgrade head`
+即可。迁移不在应用启动时自动执行；全新空库直接 `upgrade head`，与 `create_all` 产物等价。
 
 > 说明：迁移自动化验证在临时 SQLite 上完成；当前未用真实 PostgreSQL 实例实测 DDL 渲染，
 > PG 可移植性仅有静态结论（generic 类型、无方言专有语法），接入 PG 时应先在临时库复跑
