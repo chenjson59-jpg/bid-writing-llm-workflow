@@ -1,6 +1,7 @@
 """流水线编排（A22 部分）测试。"""
 import hashlib
 import json
+from pathlib import Path
 
 import pymupdf
 import pytest
@@ -239,3 +240,54 @@ def test_next_bid_output_dir_appends_suffix_on_collision(tmp_path):
     second.mkdir(parents=True)
     third = next_bid_output_dir(tmp_path, "0123456789abcdef", now)
     assert third == tmp_path / "0123456789abcdef-20261121-220000-3"
+
+
+def test_run_bid_writer_degrades_when_membership_db_unavailable(workspace, monkeypatch):
+    """T-104：首次生成链路接入项目台账，DB 不可用时显式降级、不阻断产物。"""
+    from src.bid_writer import docx_export, graph, project_facts, workflow
+    from src.bid_writer import sections as sections_mod
+    from src.extraction.schema import TenderDocument
+    from src.vectorstore import retrieval
+
+    monkeypatch.setattr(pipeline, "BIDS_DIR", workspace / "upload" / "bids")
+    tender = TenderDocument(
+        doc_id="0123456789abcdef",
+        doc_type="tender_file",
+        project_name="测试项目",
+        tender_no="T-001",
+    )
+    monkeypatch.setattr(pipeline, "load_extraction", lambda doc_id: tender)
+    monkeypatch.setattr(project_facts, "_load_memberships", lambda doc_id: None)
+    monkeypatch.setattr(workflow, "plan_sections", lambda *args, **kwargs: [])
+    monkeypatch.setattr(graph, "run_write_pipeline", lambda *args, **kwargs: [])
+    monkeypatch.setattr(docx_export, "markdown_to_docx", lambda *args, **kwargs: None)
+    monkeypatch.setattr(sections_mod, "write_sections", lambda *args, **kwargs: None)
+
+    class _EmptyRetriever:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        degraded = False
+
+        def search(self, *_args, **_kwargs):
+            return []
+
+    monkeypatch.setattr(retrieval, "ChromaRetriever", _EmptyRetriever)
+
+    class _SilentCaller:
+        def generate(self, messages, json_mode):
+            raise AssertionError("空计划不应触发模型调用")
+
+    report = pipeline.run_bid_writer(
+        "0123456789abcdef",
+        profile={"company_name": "测试公司"},
+        caller=_SilentCaller(),
+    )
+
+    assert any(
+        w.startswith(project_facts.FACT_LEDGER_WARNING_PREFIX) for w in report.warnings
+    )
+    output_dir = Path(report.output_dir)
+    assert (output_dir / "report.json").is_file()
+    assert (output_dir / "facts.json").is_file()
+    assert (output_dir / "bid.md").is_file()

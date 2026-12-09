@@ -348,9 +348,9 @@ def run_bid_writer(
 
     from src.bid_writer.assembly import assemble_markdown, build_report
     from src.bid_writer.docx_export import markdown_to_docx
-    from src.bid_writer.facts import build_fact_ledger
     from src.bid_writer.graph import run_write_pipeline
     from src.bid_writer.profile_schema import infer_profile_schema
+    from src.bid_writer.project_facts import resolve_project_fact_ledger
     from src.bid_writer.schema import PROFILE_FIELD_LABELS, BidderProfile, WriteOptions
     from src.bid_writer.usage import default_meter
     from src.bid_writer.workflow import default_caller, plan_sections
@@ -360,7 +360,8 @@ def run_bid_writer(
     profile_obj = BidderProfile.from_dict(profile)
     write_options = WriteOptions.from_dict(options)
     tender = load_extraction(doc_id)
-    ledger = build_fact_ledger(tender)
+    ledger_result = resolve_project_fact_ledger(doc_id, tender)
+    ledger = ledger_result.ledger
 
     # ① 从抽取结果推断 schema（required/recommended/optional）
     #    后端 bid 任务自动拉 schema，不需要前端预先传——前端的 schema 只是用来控制表单显示
@@ -414,6 +415,7 @@ def run_bid_writer(
         retrieval_degraded=retriever.degraded,
         ledger=ledger,
     )
+    report.warnings.extend(ledger_result.warnings)
 
     output_dir = next_bid_output_dir(BIDS_DIR, doc_id, now)
     output_dir.mkdir(parents=True, exist_ok=True)

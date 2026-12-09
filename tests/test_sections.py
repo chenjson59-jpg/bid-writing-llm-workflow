@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from src.bid_writer import sections, supplement
+from src.bid_writer import project_facts, sections, supplement
 from src.bid_writer.schema import BidderProfile
 from src.errors import BidWriteError
 from src.extraction.schema import TenderDocument
@@ -112,6 +112,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(sections, "BIDS_DIR", root)
     monkeypatch.setattr(supplement, "BIDS_DIR", root)
     monkeypatch.setattr(sections, "load_extraction", lambda doc_id: make_tender())
+    monkeypatch.setattr(project_facts, "_load_memberships", lambda doc_id: [])
     monkeypatch.setattr(
         sections, "markdown_to_docx", lambda md, path: Path(path).write_bytes(b"docx")
     )
@@ -507,3 +508,78 @@ def test_rebuild_artifact_keeps_legacy_naive_generated_at(env):
     report = sections.rebuild_artifact(env)
     # D-D：旧产物的 naive generated_at 原样回填，不做迁移
     assert report.generated_at == "2026-01-01T00:00:00"
+
+
+def test_rebuild_no_fact_warning_when_healthy_no_membership(env):
+    report = sections.rebuild_artifact(env)
+    assert not any(
+        w.startswith(project_facts.FACT_LEDGER_WARNING_PREFIX) for w in report.warnings
+    )
+
+
+def test_rebuild_degradation_warning_when_db_unavailable(env, monkeypatch):
+    monkeypatch.setattr(project_facts, "_load_memberships", lambda doc_id: None)
+
+    first = sections.rebuild_artifact(env)
+    marked_first = [
+        w for w in first.warnings if w.startswith(project_facts.FACT_LEDGER_WARNING_PREFIX)
+    ]
+    assert len(marked_first) == 1
+
+    # 连续重建：旧报告里的前缀 warning 先过滤再追加，不重复累积
+    second = sections.rebuild_artifact(env)
+    marked_second = [
+        w for w in second.warnings
+        if w.startswith(project_facts.FACT_LEDGER_WARNING_PREFIX)
+    ]
+    assert len(marked_second) == 1
+
+
+def test_rebuild_uses_project_ledger_when_membership_exists(env, monkeypatch):
+    rows = [
+        {
+            "id": 1,
+            "project_id": 1,
+            "doc_id": "0123456789abcdef",
+            "bundle_role": "main_tender",
+            "version_index": 0,
+            "created_at": None,
+        },
+        {
+            "id": 2,
+            "project_id": 1,
+            "doc_id": "aaaaaaaaaaaaaaaa",
+            "bundle_role": "addendum",
+            "version_index": 1,
+            "created_at": None,
+        },
+    ]
+    monkeypatch.setattr(project_facts, "_load_memberships", lambda doc_id: rows)
+
+    def fake_extract(doc_id):
+        # 当前文档复用入参 tender，loader 实际只会被请求兄弟文档
+        return TenderDocument(
+            doc_id=doc_id,
+            doc_type="tender_file",
+            project_name="示例项目",
+            budget_amount="200万元",
+        )
+
+    monkeypatch.setattr(project_facts, "_load_extraction", fake_extract)
+    seen: list[str] = []
+    original = project_facts.resolve_project_fact_ledger
+
+    def spy(doc_id, tender, **kwargs):
+        result = original(doc_id, tender, **kwargs)
+        seen.append(result.reason)
+        return result
+
+    monkeypatch.setattr(sections, "resolve_project_fact_ledger", spy)
+    report = sections.rebuild_artifact(env)
+
+    assert seen == [project_facts.REASON_PROJECT]
+    assert not any(
+        w.startswith(project_facts.FACT_LEDGER_WARNING_PREFIX) for w in report.warnings
+    )
+    budget = report.fact_check_summary["facts_by_type"].get("budget")
+    assert budget == 1

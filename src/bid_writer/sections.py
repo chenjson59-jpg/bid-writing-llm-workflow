@@ -21,7 +21,10 @@ from typing import Any
 
 from src.bid_writer.assembly import assemble_markdown, build_report
 from src.bid_writer.docx_export import markdown_to_docx
-from src.bid_writer.facts import build_fact_ledger
+from src.bid_writer.project_facts import (
+    FACT_LEDGER_WARNING_PREFIX,
+    resolve_project_fact_ledger,
+)
 from src.bid_writer.schema import (
     PLACEHOLDER_RE,
     BidderProfile,
@@ -241,7 +244,8 @@ def rebuild_artifact(
     markdown = assemble_markdown(
         tender.project_name, company, drafts, now.strftime("%Y年%m月%d日")
     )
-    ledger = build_fact_ledger(tender)
+    ledger_result = resolve_project_fact_ledger(doc_id, tender)
+    ledger = ledger_result.ledger
     report = build_report(
         doc_id, tender.project_name, company, drafts, tender, profile, now_utc,
         ledger=ledger,
@@ -259,9 +263,13 @@ def rebuild_artifact(
         dict(llm_usage) if llm_usage is not None else dict(report_data.get("llm_usage") or {})
     )
     report.warnings = [
-        str(w) for w in report_data.get("warnings") or [] if not str(w).startswith("Word 导出失败")
+        str(w)
+        for w in report_data.get("warnings") or []
+        if not str(w).startswith("Word 导出失败")
+        and not str(w).startswith(FACT_LEDGER_WARNING_PREFIX)
     ]
     report.warnings.extend(str(w) for w in extra_warnings)
+    report.warnings.extend(ledger_result.warnings)
 
     markdown_path = bid_dir / "bid.md"
     markdown_path.write_text(markdown, encoding="utf-8")
@@ -346,7 +354,9 @@ def rewrite_sections(
     from src.bid_writer.workflow import default_caller, run_section_workflow
 
     tender = load_extraction(str(report_data.get("doc_id") or ""))
-    ledger = build_fact_ledger(tender)
+    ledger = resolve_project_fact_ledger(
+        str(report_data.get("doc_id") or ""), tender
+    ).ledger
     profile = _load_profile(str(report_data.get("bidder") or ""))
     options = WriteOptions.from_dict(report_data.get("write_options") or {})
     retriever = _retriever(tender)
