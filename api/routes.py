@@ -43,6 +43,7 @@ from src.db.profile_sanitize import sanitize_task_for_api
 from src.db.repository import (
     attach_document,
     create_project,
+    delete_document_memberships_sync,
     delete_profile,
     delete_project,
     detach_document,
@@ -496,7 +497,7 @@ async def detach_project_document(
 def delete_document(
     doc_id: Annotated[str, PathParam(pattern=r"^[0-9a-f]{16}$")],
 ) -> dict[str, bool]:
-    """删除文档的向量片段、解析结果与上传原件（P1-7 数据治理，T-016）。"""
+    """删除文档的向量片段、项目归属行、解析结果与上传原件（T-016/T-103）。"""
     parsed = PARSED_DIR / doc_id
     originals = list(FILES_DIR.glob(f"{doc_id}_*")) if FILES_DIR.is_dir() else []
     if not parsed.is_dir() and not originals:
@@ -506,6 +507,11 @@ def delete_document(
         delete_document_vectors(doc_id)
     except IngestError as exc:
         raise HTTPException(503, "向量索引清理失败，已保留文件，请稍后重试") from exc
+    # 归属清理（T-103）：位于向量清理之后、磁盘删除之前；失败返 503 且文件保留，
+    # 向量删除与归属 DELETE 均幂等，重试同一请求可收敛，不产生半删假成功。
+    if delete_document_memberships_sync(doc_id) is None:
+        raise HTTPException(503, "项目归属清理失败，已保留文件，请稍后重试")
+
     if parsed.is_dir():
         shutil.rmtree(parsed)
     for path in originals:
