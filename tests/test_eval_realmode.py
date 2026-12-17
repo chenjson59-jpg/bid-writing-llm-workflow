@@ -487,7 +487,7 @@ def test_extraction_main_real_writes_report_to_out(tmp_path, monkeypatch):
     assert out_path.is_file()
     report = json.loads(out_path.read_text(encoding="utf-8"))
     assert report["mode"] == MODE_REAL
-    assert len(report["samples"]) == 3
+    assert len(report["samples"]) == 4
     assert all(s["smoke_passed"] for s in report["samples"])
 
 
@@ -529,7 +529,7 @@ def test_writing_main_real_writes_report_to_out(tmp_path, monkeypatch):
         realmode, "settings", types.SimpleNamespace(deepseek_api_key="sk-test")
     )
     out_path = tmp_path / "writing-report.json"
-    # 默认 golden 数据集（3 样本），默认工厂替换为按样本注入的脚本 caller
+    # 默认 writing golden 数据集（3 样本），默认工厂替换为按样本注入的脚本 caller
     monkeypatch.setattr(
         writing_runner_mod,
         "_default_real_caller",

@@ -19,6 +19,7 @@ from typing import Any
 
 from eval.harness import realmode
 from eval.harness.loader import (
+    GoldenBundle,
     GoldenCaller,
     GoldenSample,
     load_all,
@@ -85,18 +86,12 @@ def _diff(path: str, actual: Any, expected: Any) -> list[str]:
     return []
 
 
-def run_sample(
+def _execute_document(
     sample: GoldenSample,
     work_dir: Path,
-    *,
-    caller: Any | None = None,
-) -> EvalResult:
-    """在指定工作目录（通常是临时目录）运行单样本并比较期望产物。
-
-    caller 为 None 时使用脚本化 GoldenCaller（离线默认）；T-054 真实模式注入
-    生产 DeepSeekModelCaller，比较与指标投影逻辑两模式完全共用。
-    """
-    work_dir.mkdir(parents=True, exist_ok=True)
+    caller: Any | None,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], list[str]]:
+    """执行一份文档的抽取、精确投影比较与字段指标。"""
     doc = markdown_to_parsed_doc(sample.markdown, sample.meta)
     if caller is None:
         caller = GoldenCaller(sample.fixtures)
@@ -109,6 +104,480 @@ def run_sample(
     actual = project_document(raw_doc)
     diffs = _diff("", actual, expected)
     metrics = evaluate_sample(sample.name, actual, expected, sample.markdown)
+    return actual, raw_doc, metrics, diffs
+
+
+def _normalized_anchor(value: Any) -> str:
+    # 与生产 ground_check 完全一致的空白/表格分隔符归一化。
+    from src.extraction.extractor import _normalize_for_ground
+
+    return _normalize_for_ground(value)
+
+
+def _require_anchor(
+    samples: dict[str, GoldenSample],
+    doc_id: Any,
+    quote: Any,
+    label: str,
+) -> None:
+    if not isinstance(doc_id, str) or doc_id not in samples:
+        raise ValueError(f"关系 gold {label} 引用了未知 doc_id：{doc_id!r}")
+    if not isinstance(quote, str) or not quote.strip():
+        raise ValueError(f"关系 gold {label} 缺少原文锚点 quote")
+    markdown = samples[doc_id].markdown
+    if _normalized_anchor(quote) not in _normalized_anchor(markdown):
+        raise ValueError(f"关系 gold {label} 的 quote 未在 {doc_id} 原文命中")
+
+
+def _build_bundle_documents(
+    bundle: GoldenBundle,
+    samples: dict[str, GoldenSample],
+) -> list[Any]:
+    """由冻结原文锚点构造合并输入；不把这些锚点冒充为自动抽取结果。"""
+    from src.extraction.multidoc import BundleDocument, ClauseEntry
+
+    clauses: dict[str, list[ClauseEntry]] = {doc_id: [] for doc_id in samples}
+
+    def add(doc_id: str, key: Any, value: Any, ref: Any, quote: Any, label: str) -> None:
+        if not isinstance(key, str) or not key.strip():
+            raise ValueError(f"关系 gold {label} 缺少 clause_key")
+        clauses[doc_id].append(
+            ClauseEntry(
+                clause_key=key,
+                value=str(value),
+                source_doc_id=doc_id,
+                clause_ref=str(ref or ""),
+                quote=str(quote or ""),
+            )
+        )
+
+    relations = bundle.relations
+    for item in relations["clause_overrides"]:
+        if not isinstance(item, dict):
+            raise TypeError("clause_overrides 元素必须是对象")
+        label = f"clause_overrides[{item.get('clause_key', '?')}]"
+        main_id = item.get("main_doc_id")
+        addendum_id = item.get("addendum_doc_id")
+        _require_anchor(samples, main_id, item.get("main_quote"), label + ".main")
+        _require_anchor(
+            samples, addendum_id, item.get("addendum_quote"), label + ".addendum"
+        )
+        if item.get("expected_effective_doc_id") != addendum_id:
+            raise ValueError(f"{label} 的 expected_effective_doc_id 必须指向补遗")
+        if item.get("expected_effective_quote") != item.get("addendum_quote"):
+            raise ValueError(f"{label} 的生效 quote 必须与补遗 quote 一致")
+        add(
+            main_id, item["clause_key"], item["main_quote"],
+            item.get("main_clause_ref"), item["main_quote"], label + ".main",
+        )
+        add(
+            addendum_id, item["clause_key"], item["addendum_quote"],
+            item.get("addendum_clause_ref"), item["addendum_quote"],
+            label + ".addendum",
+        )
+
+    for item in relations["unchanged_controls"]:
+        if not isinstance(item, dict):
+            raise TypeError("unchanged_controls 元素必须是对象")
+        label = f"unchanged_controls[{item.get('clause_key', '?')}]"
+        doc_id = item.get("owner_doc_id")
+        _require_anchor(samples, doc_id, item.get("effective_quote"), label)
+        value = item.get("effective_value")
+        if not isinstance(value, str) or _normalized_anchor(value) not in _normalized_anchor(
+            item["effective_quote"]
+        ):
+            raise ValueError(f"{label} 的 effective_value 必须是 effective_quote 的子串")
+        add(
+            doc_id, item["clause_key"], value, item.get("clause_ref"),
+            item["effective_quote"], label,
+        )
+
+    for item in relations["additive_clauses"]:
+        if not isinstance(item, dict):
+            raise TypeError("additive_clauses 元素必须是对象")
+        label = f"additive_clauses[{item.get('clause_key', '?')}]"
+        doc_id = item.get("doc_id")
+        _require_anchor(samples, doc_id, item.get("quote"), label)
+        add(
+            doc_id, item.get("clause_key"), item["quote"], item.get("clause_ref"),
+            item["quote"], label,
+        )
+
+    manifest_roles = {
+        str(entry["doc_id"]): str(entry["bundle_role"])
+        for entry in bundle.manifest["documents"]
+    }
+    for item in relations["independent_facts"]:
+        if not isinstance(item, dict):
+            raise TypeError("independent_facts 元素必须是对象")
+        label = f"independent_facts[{item.get('fact_key', '?')}]"
+        doc_id = item.get("doc_id")
+        _require_anchor(samples, doc_id, item.get("quote"), label)
+        if item.get("source_role") != manifest_roles.get(doc_id):
+            raise ValueError(f"{label} 的 source_role 与 manifest 不一致")
+        add(doc_id, item.get("fact_key"), item["quote"], "", item["quote"], label)
+
+    return [
+        BundleDocument(
+            doc_id=str(entry["doc_id"]),
+            bundle_role=str(entry["bundle_role"]),
+            version_index=int(entry["version_index"]),
+            clauses=tuple(clauses[str(entry["doc_id"])]),
+        )
+        for entry in bundle.manifest["documents"]
+    ]
+
+
+class _MemoryQueryCollection:
+    """只实现 golden 所需的确定性子串 query，并执行 Chroma where 白名单。"""
+
+    def __init__(self, chunks: list[dict[str, Any]]) -> None:
+        self._chunks = chunks
+        self.query_calls = 0
+        self.wheres: list[dict[str, Any] | None] = []
+
+    def query(
+        self,
+        query_texts: list[str],
+        n_results: int = 10,
+        where: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        self.query_calls += 1
+        self.wheres.append(where)
+        allowed: set[str] | None = None
+        if where and "doc_id" in where:
+            condition = where["doc_id"]
+            if not isinstance(condition, dict) or "$in" not in condition:
+                raise AssertionError(f"意外的 doc_id where：{where!r}")
+            allowed = set(condition["$in"])
+        query = _normalized_anchor(query_texts[0])
+        hits = []
+        for chunk in self._chunks:
+            doc_id = str(chunk["metadata"]["doc_id"])
+            if allowed is not None and doc_id not in allowed:
+                continue
+            if query and query in _normalized_anchor(chunk["text"]):
+                hits.append(chunk)
+        hits = hits[:n_results]
+        return {
+            "ids": [[chunk["id"] for chunk in hits]],
+            "documents": [[chunk["text"] for chunk in hits]],
+            "metadatas": [[chunk["metadata"] for chunk in hits]],
+            "distances": [[0.0 for _ in hits]],
+        }
+
+
+class _MemoryChromaClient:
+    def __init__(self, collection: _MemoryQueryCollection) -> None:
+        self._collection = collection
+
+    def get_collection(self, _name: str, embedding_function: Any = None) -> Any:
+        return self._collection
+
+
+def _project_retrieval(
+    bundle: GoldenBundle,
+    samples: dict[str, GoldenSample],
+) -> tuple[dict[str, Any], list[str]]:
+    """用真实 ChromaRetriever + 内存 collection 验证项目作用域与来源归属。"""
+    from src.vectorstore.retrieval import ChromaRetriever
+
+    doc_ids = [str(entry["doc_id"]) for entry in bundle.manifest["documents"]]
+    chunks = [
+        {
+            "id": f"{doc_id}:full-markdown",
+            "text": samples[doc_id].markdown,
+            "metadata": {"doc_id": doc_id},
+        }
+        for doc_id in doc_ids
+    ]
+    collection = _MemoryQueryCollection(chunks)
+    client = _MemoryChromaClient(collection)
+    retriever = ChromaRetriever(
+        "golden-multidoc", doc_ids=doc_ids, client=client
+    )
+    if retriever.degraded:
+        raise RuntimeError("内存 Chroma collection 初始化意外降级")
+
+    fact_doc_ids: dict[str, list[str]] = {}
+    for item in bundle.relations["independent_facts"]:
+        fact_key = str(item["fact_key"])
+        hits = retriever.search(str(item["quote"]), limit=10)
+        fact_doc_ids[fact_key] = sorted(
+            {
+                str(hit.get("metadata", {}).get("doc_id", ""))
+                for hit in hits
+                if hit.get("metadata", {}).get("doc_id")
+            }
+        )
+
+    calls_before_empty = collection.query_calls
+    empty_retriever = ChromaRetriever(
+        "golden-multidoc", doc_ids=[], client=client
+    )
+    empty_hits = empty_retriever.search("空作用域不得查询", limit=10)
+    empty_short_circuit = (
+        empty_hits == [] and collection.query_calls == calls_before_empty
+    )
+    report = {
+        "fact_doc_ids": fact_doc_ids,
+        "empty_scope_short_circuit": empty_short_circuit,
+        "query_count": collection.query_calls,
+    }
+
+    expected_fact_docs = {
+        str(item["fact_key"]): [str(item["doc_id"])]
+        for item in bundle.relations["independent_facts"]
+    }
+    diffs = _diff(
+        "multidoc.retrieval.fact_doc_ids", fact_doc_ids, expected_fact_docs
+    )
+    if not empty_short_circuit:
+        diffs.append("multidoc.retrieval.empty_scope: 空作用域未短路或仍查询 collection")
+    return report, diffs
+
+
+def _combine_document_metrics(
+    name: str, document_metrics: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """把同一 bundle 的四份文档作为一个顶层样本汇总字段指标。"""
+    metrics = list(document_metrics.values())
+    tp = sum(item["counts"]["tp"] for item in metrics)
+    fp = sum(item["counts"]["fp"] for item in metrics)
+    fn = sum(item["counts"]["fn"] for item in metrics)
+
+    def ratio(numerator: int, denominator: int) -> float | None:
+        return None if denominator == 0 else numerator / denominator
+
+    evidence = sum(item["grounding"]["evidence_units"] for item in metrics)
+    ungrounded = sum(item["grounding"]["ungrounded"] for item in metrics)
+    return {
+        "name": name,
+        "counts": {"tp": tp, "fp": fp, "fn": fn},
+        "precision": ratio(tp, tp + fp),
+        "recall": ratio(tp, tp + fn),
+        "f1": ratio(2 * tp, 2 * tp + fp + fn),
+        "issues": [
+            issue
+            for item in metrics
+            for issue in item.get("issues", [])
+        ],
+        "grounding": {
+            "evidence_units": evidence,
+            "ungrounded": ungrounded,
+            "ungrounded_rate": ratio(ungrounded, evidence),
+            "ungrounded_fields": [
+                f"{doc_id}:{field}"
+                for doc_id, item in document_metrics.items()
+                for field in item["grounding"].get("ungrounded_fields", [])
+            ],
+            "empty_quote_units": sum(
+                item["grounding"].get("empty_quote_units", 0) for item in metrics
+            ),
+        },
+        "documents": document_metrics,
+    }
+
+
+def _run_bundle_sample(
+    bundle: GoldenBundle,
+    work_dir: Path,
+    *,
+    caller: Any | None,
+    caller_factory: Callable[[GoldenSample], Any] | None,
+) -> EvalResult:
+    from src.bid_writer.conflict_resolution import resolve_conflicts
+    from src.bid_writer.facts import (
+        FACT_PROJECT_NAME,
+        FACT_TENDER_NO,
+        SourcedTender,
+        build_project_fact_ledger,
+    )
+    from src.extraction.multidoc import build_effective_view
+
+    samples = {doc.meta["doc_id"]: doc for doc in bundle.documents}
+    actual_documents: dict[str, Any] = {}
+    document_metrics: dict[str, dict[str, Any]] = {}
+    raw_models: list[str] = []
+    diffs: list[str] = []
+
+    for doc in bundle.documents:
+        doc_id = str(doc.meta["doc_id"])
+        doc_caller = caller_factory(doc) if caller_factory is not None else caller
+        try:
+            actual, raw_doc, metrics, doc_diffs = _execute_document(
+                doc, work_dir / "documents", doc_caller
+            )
+        except KeyError as exc:
+            raise KeyError(
+                f"Golden bundle 文档 {doc.name}（{doc_id}）夹具缺失或耗尽：{exc}"
+            ) from exc
+        actual_documents[doc_id] = actual
+        document_metrics[doc_id] = metrics
+        # 为差异补上 doc_id 前缀；_execute_document 的既有单文档路径保持原样。
+        diffs.extend(f"documents.{doc_id}.{item}" for item in doc_diffs)
+        model = (raw_doc.get("extraction_meta") or {}).get("model", "")
+        if model:
+            raw_models.append(str(model))
+
+    bundle_docs = _build_bundle_documents(bundle, samples)
+    view = build_effective_view(bundle_docs)
+    view_dict = view.to_dict()
+    effective_entries = [
+        {
+            "field": item["field"],
+            "value": item["value"],
+            "source_doc_id": item["source_doc_id"],
+            "basis": item["basis"],
+        }
+        for item in view_dict["entries"]
+    ]
+    superseded_entries = [
+        {
+            "field": item["field"],
+            "value": item["value"],
+            "source_doc_id": item["source_doc_id"],
+            "superseded_by_doc_id": item["superseded_by_doc_id"],
+        }
+        for item in view_dict["superseded"]
+    ]
+    diffs.extend(
+        _diff(
+            "multidoc.effective_view",
+            effective_entries,
+            bundle.relations["effective_view"],
+        )
+    )
+    diffs.extend(
+        _diff(
+            "multidoc.superseded_view",
+            superseded_entries,
+            bundle.relations["superseded_view"],
+        )
+    )
+    diffs.extend(_diff("multidoc.conflicts", view_dict["conflicts"], []))
+    diffs.extend(_diff("multidoc.warnings", view_dict["warnings"], []))
+
+    from src.extraction.schema import TenderDocument
+
+    sourced = [
+        SourcedTender(
+            doc_id=str(entry["doc_id"]),
+            bundle_role=str(entry["bundle_role"]),
+            version_index=int(entry["version_index"]),
+            tender=TenderDocument(**actual_documents[str(entry["doc_id"])]),
+        )
+        for entry in bundle.manifest["documents"]
+    ]
+    ledger = build_project_fact_ledger(sourced, view)
+    resolution = resolve_conflicts(ledger)
+    expectations = bundle.relations["project_fact_expectations"]
+    fact_source_ids: dict[str, list[str]] = {}
+    for key, fact_type in (
+        ("project_name_source_doc_ids", FACT_PROJECT_NAME),
+        ("tender_no_source_doc_ids", FACT_TENDER_NO),
+    ):
+        fact_source_ids[key] = sorted(
+            {
+                source.doc_id
+                for fact in ledger.facts
+                if fact.fact_type == fact_type
+                for source in fact.sources
+            }
+        )
+        diffs.extend(
+            _diff(
+                f"multidoc.project_facts.{key}",
+                fact_source_ids[key],
+                expectations.get(key),
+            )
+        )
+    conflict_types = [conflict.fact_type for conflict in ledger.conflicts]
+    diffs.extend(
+        _diff(
+            "multidoc.project_facts.conflict_count",
+            len(ledger.conflicts),
+            expectations.get("conflict_count"),
+        )
+    )
+    diffs.extend(
+        _diff(
+            "multidoc.project_facts.conflict_fact_types",
+            conflict_types,
+            expectations.get("conflict_fact_types"),
+        )
+    )
+    resolution_entries = []
+    for entry in resolution.entries:
+        selected = entry.selected
+        resolution_entries.append(
+            {
+                "fact_type": entry.fact_type,
+                "decision": entry.decision,
+                "reason": entry.reason,
+                "selected_value": selected.value if selected else None,
+                "selected_unit": selected.unit if selected else None,
+                "selected_confidence": selected.confidence if selected else None,
+                "candidate_count": len(entry.candidates),
+            }
+        )
+    diffs.extend(
+        _diff(
+            "multidoc.project_facts.resolution_entry_count",
+            len(resolution.entries),
+            expectations.get("resolution_entry_count"),
+        )
+    )
+    diffs.extend(
+        _diff(
+            "multidoc.project_facts.resolution_entries",
+            resolution_entries,
+            expectations.get("resolution_entries"),
+        )
+    )
+
+    retrieval, retrieval_diffs = _project_retrieval(bundle, samples)
+    diffs.extend(retrieval_diffs)
+
+    actual = {
+        "bundle_id": bundle.manifest["bundle_id"],
+        "documents": actual_documents,
+        "effective_view": effective_entries,
+        "superseded_view": superseded_entries,
+        "project_fact_ledger": ledger.to_dict(),
+        "conflict_resolution": resolution.to_dict(),
+        "retrieval": retrieval,
+    }
+    return EvalResult(
+        name=bundle.name,
+        passed=not diffs,
+        diffs=diffs,
+        actual=actual,
+        metrics=_combine_document_metrics(bundle.name, document_metrics),
+        model=raw_models[0] if raw_models else "",
+    )
+
+
+def run_sample(
+    sample: GoldenSample | GoldenBundle,
+    work_dir: Path,
+    *,
+    caller: Any | None = None,
+    caller_factory: Callable[[GoldenSample], Any] | None = None,
+) -> EvalResult:
+    """运行单文档样本或多文档 bundle；caller_factory 按文档构造真实 caller。"""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    if isinstance(sample, GoldenBundle):
+        return _run_bundle_sample(
+            sample,
+            work_dir,
+            caller=caller,
+            caller_factory=caller_factory,
+        )
+
+    if caller is None and caller_factory is not None:
+        caller = caller_factory(sample)
+    actual, raw_doc, metrics, diffs = _execute_document(sample, work_dir, caller)
     return EvalResult(
         name=sample.name,
         passed=not diffs,
@@ -117,7 +586,6 @@ def run_sample(
         metrics=metrics,
         model=(raw_doc.get("extraction_meta") or {}).get("model", "") or "",
     )
-
 
 def run_all(datasets_dir: Path | None = None) -> list[EvalResult]:
     """在单个临时目录内顺序跑完全部样本，不写 upload/ 与 chroma_db/。"""
@@ -129,11 +597,15 @@ def run_all(datasets_dir: Path | None = None) -> list[EvalResult]:
     return results
 
 
-def _smoke_check(sample: GoldenSample, actual: dict[str, Any]) -> bool:
-    """真实模式冒烟判定：链路跑完且 doc_id 与样本一致。
-
-    真实 LLM 输出非确定性，不做冻结基线 pass/fail 门禁，只校验结构完整性。
-    """
+def _smoke_check(sample: GoldenSample | GoldenBundle, actual: dict[str, Any]) -> bool:
+    """真实模式冒烟判定：单文档/bundle 所有 doc_id 与样本一致。"""
+    if isinstance(sample, GoldenBundle):
+        documents = actual.get("documents") or {}
+        return all(
+            (documents.get(str(doc.meta.get("doc_id")) or "") or {}).get("doc_id")
+            == doc.meta.get("doc_id")
+            for doc in sample.documents
+        )
     return bool(actual.get("doc_id")) and actual.get("doc_id") == sample.meta.get("doc_id")
 
 
@@ -175,7 +647,7 @@ def run_real(
                 "diffs": [],
             }
             try:
-                result = run_sample(sample, Path(tmp), caller=factory(sample))
+                result = run_sample(sample, Path(tmp), caller_factory=factory)
                 sample_dir = run_dir / sample.name
                 sample_dir.mkdir(parents=True, exist_ok=True)
                 (sample_dir / "extraction.actual.json").write_text(

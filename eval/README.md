@@ -26,12 +26,14 @@ eval/
 │   ├── tender.md                # 手工构造的招标 Markdown，一级标题「# 第X章 …」分章
 │   ├── llm_fixtures.json        # 按章节标题键控的假模型返回队列（抽取链）
 │   ├── expected_extraction.json # 人工核定的期望 TenderDocument（稳定投影，编写链输入）
-│   └── writing/                 # T-022 编写评测数据集（第 8 节）
+│   └── writing/                 # T-022 编写评测数据集（第 8 节；仅 01–03）
 │       ├── fixtures.json                # planner/writer/reviewer/reviser 脚本夹具
 │       ├── retrieval.json               # 按章节标题键控的 Fake 检索片段
 │       ├── profile.json                 # 投标人资料（可空）
 │       ├── config.json                  # retrieval_degraded 等开关
 │       └── expected_writing_metrics.json # 人工冻结的两臂期望指标
+│   （04_multidoc_engineering 为 bundle：bundle.manifest.json + documents/ 四文档
+│     + gold/expected_multidoc_relations.json + provenance.md，无 writing/ 目录）
 └── datasets/real/<样本>/         # T-060 真实脱敏数据集（整目录 gitignore，不入库；见 9.5）
     ├── meta.json / tender.md / llm_fixtures.json（空对象）/ expected_extraction.json
     ├── entities.json            # 显式实体字典（原值，仅本地）
@@ -44,7 +46,7 @@ eval/
 ```powershell
 uv run python -m eval.harness.runner             # 抽取链：全部样本，全匹配退出码 0，失配退出码 1
 uv run python -m eval.harness.runner --out x.json   # 额外写出 JSON 报告（结果文件不入库）
-uv run python -m eval.harness.writing_runner        # 编写链：三份样本两臂冻结基线（T-022）
+uv run python -m eval.harness.writing_runner        # 编写链：01–03 三份样本两臂冻结基线（T-022）
 uv run python -m eval.harness.writing_runner --out y.json
 ```
 
@@ -60,6 +62,7 @@ pytest 的 `testpaths=["tests"]` 不收集本目录；CI 在离线测试之外�
 | `01_engineering` | 工程施工，干净基线 | 5 评分因素、3 资格条件、确定性格式扫描（1 夹具 + 3 扫描）；全部 source_quote 逐字可溯源，期望 `ungrounded_fields=[]` |
 | `02_goods` | 货物采购，脏数据归一化 | basic 包在 `project` 子对象、`"30分"` 字符串分值、`null` 列表、缺 name/非字典条目丢弃、预算与 1 条 quote 故意造假 → 期望 `ungrounded_fields=["预算金额","评分因素[3]"]` |
 | `03_service` | 服务/培训，容错与缺字段 | 代码围栏 JSON（围栏剥离）、空对象触发重试、服务/师资类别、basic 三字段缺失为空串、1 条资格 quote 造假 → 期望 `ungrounded_fields=["资格条件[1]"]` |
+| `04_multidoc_engineering` | 合成多文档项目：主文件+补遗+清单+图纸 | 一个顶层 bundle 内四份文档分别精确比对；2 条补遗覆盖、4 条未修改对照、1 条新增、12 条独立事实检索、覆盖留痕、项目事实来源与 T-105 冲突消解。关系输入使用冻结原文锚点，不是通用条款自动抽取；无 writing 臂 |
 
 ## 5. 期望文件的冻结流程（禁止盲快照）
 
@@ -124,11 +127,17 @@ micro 先汇总计数再算比率（按字段量加权）；macro 对各样本�
 | `01_engineering` | 47 | 0 | 0 | 1.0000 | 13 | 0 | 0.0% |
 | `02_goods` | 25 | 0 | 0 | 1.0000 | 9 | 2 | 22.2% |
 | `03_service` | 31 | 0 | 0 | 1.0000 | 8 | 1 | 12.5% |
-| micro | 103 | 0 | 0 | 1.0000 | 30 | 3 | 10.0% |
-| macro | — | — | — | 1.0000 | — | — | 11.6% |
+| `04_multidoc_engineering`（四文档合计） | 93 | 0 | 0 | 1.0000 | 22 | 0 | 0.0% |
+| micro | 196 | 0 | 0 | 1.0000 | 52 | 3 | 5.8% |
+| macro | — | — | — | 1.0000 | — | — | 8.7% |
 
 精确匹配通过时 P/R 必然为 1.0；指标的区分度由 `tests/test_eval_metrics.py`
 中的手写故障注入用例保证，而非由 Golden 现状证明。
+
+04 的项目台账另有 1 个已解释冲突：清单行“项目名称 …”被文本规则识别为 0.8 置信度的
+项目名候选，与主文件 1.0 的 `basic.project_name` 形成异值；T-105 保留候选并按置信度
+选中主项目名。该冲突属于事实台账/冲突消解评测内容，不计入抽取字段 TP/FP/FN，也不等于
+`EffectiveView.conflicts`（后者仍为空）。
 
 ### 7.4 JSON 报告（`--out`）
 
@@ -158,10 +167,11 @@ micro 先汇总计数再算比率（按字段量加权）；macro 对各样本�
 ### 7.5 防止篡改期望文件制造指标
 
 1. 指标逻辑测试全部使用内联手写数据，改 `expected_extraction.json` 影响不到断言；
-2. Golden 锁定测试固定 TP 47/25/31、micro 103、未溯源 3/30=10% 等绝对值，期望
+2. Golden 锁定测试固定 TP 47/25/31/93、micro 196、未溯源 3/52 等绝对值，期望
    文件被改时精确匹配或锁定数值至少一处变红；
-3. 每份样本重算 `ground_check` 的结果必须与期望文件中的
-   `extraction_meta.ungrounded_fields` 一致，无法虚构溯源状态；
+3. 每个单文档重算 `ground_check` 的结果必须与期望文件中的
+   `extraction_meta.ungrounded_fields` 一致；bundle 按 `doc_id:字段` 展开核对，
+   无法虚构溯源状态；
 4. harness 对数据集只读，仓库不存在写期望文件的代码路径；期望文件变更仍须走
    第 5 节人工冻结流程。
 
@@ -234,7 +244,7 @@ micro 先汇总计数再算比率（按字段量加权）；macro 对各样本�
 | `03_service` | A/B | 7 | 1710 | 0 | 4/3/2 | 66.7% | 1（CITE_EMPTY） | 1（培训方案） | 0.7500/1.0000/0.8571 |
 
 聚合：A 臂 21 次调用 / 5130 token，B 臂 23 次 / 5650 token、总修订 1；macro 引用有效率
-77.78%，占位符 macro P/R/F1 = 0.9167/1.0000/0.9524；两样本 A/B 差值全 0，仅 01 的 B 臂
+77.78%，占位符 macro P/R/F1 = 0.9167/1.0000/0.9524；02/03 的 A/B 差值全 0，仅 01 的 B 臂
 增量为调用 +2、token +520、修订 +1。
 
 ### 8.5 冻结流程与防篡改

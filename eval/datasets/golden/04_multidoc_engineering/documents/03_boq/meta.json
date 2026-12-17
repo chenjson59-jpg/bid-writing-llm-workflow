@@ -1,0 +1,11 @@
+{
+  "doc_id": "golden04mdboq01",
+  "doc_type": "tender_file",
+  "parser": "local",
+  "source_name": "04_03_boq_synthetic.md",
+  "scenario": "W-2 多文档合成样本-工程量清单：6 条仅本文档可溯源的清单事实，独立检索来源（确定性脱敏；清单编码经实体字典保护）",
+  "bundle_id": "golden04multidocbundle01",
+  "bundle_role": "boq",
+  "version_index": 0,
+  "synthetic": true
+}

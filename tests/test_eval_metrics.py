@@ -279,6 +279,7 @@ def test_golden_locked_metrics():
         "01_engineering": 47,
         "02_goods": 25,
         "03_service": 31,
+        "04_multidoc_engineering": 93,
     }
     for name, tp in expected_tp.items():
         metrics = by_name[name].metrics
@@ -296,21 +297,34 @@ def test_golden_locked_metrics():
     assert grounding["03_service"]["evidence_units"] == 8
     assert grounding["03_service"]["ungrounded"] == 1
     assert grounding["03_service"]["ungrounded_rate"] == pytest.approx(0.125)
+    assert grounding["04_multidoc_engineering"]["evidence_units"] == 22
+    assert grounding["04_multidoc_engineering"]["ungrounded"] == 0
+    assert grounding["04_multidoc_engineering"]["ungrounded_rate"] == 0.0
 
-    # 重算溯源结果必须与生产 meta 中冻结的 ungrounded_fields 一致
+    # 重算溯源结果必须与生产 meta 中冻结的 ungrounded_fields 一致；
+    # bundle 的明细按 doc_id 加前缀后展开，避免不同文档同名字段混淆。
     for result in results:
-        assert result.metrics["grounding"]["ungrounded_fields"] == (
-            result.actual["extraction_meta"]["ungrounded_fields"]
-        )
+        if "extraction_meta" in result.actual:
+            expected_ungrounded = result.actual["extraction_meta"]["ungrounded_fields"]
+        else:
+            expected_ungrounded = [
+                f"{doc_id}:{field}"
+                for doc_id, document in result.actual["documents"].items()
+                for field in document["extraction_meta"]["ungrounded_fields"]
+            ]
+        assert result.metrics["grounding"]["ungrounded_fields"] == expected_ungrounded
 
     report = build_report(results)
     assert report["schema_version"] == SCHEMA_VERSION
-    assert report["aggregate"]["micro"]["tp"] == 103
+    assert report["aggregate"]["samples"] == 4
+    assert report["aggregate"]["micro"]["tp"] == 196
+    assert report["aggregate"]["grounding"]["micro"]["evidence_units"] == 52
+    assert report["aggregate"]["grounding"]["micro"]["ungrounded"] == 3
     assert report["aggregate"]["grounding"]["micro"]["ungrounded_rate"] == (
-        pytest.approx(0.1)
+        pytest.approx(3 / 52)
     )
     assert report["aggregate"]["grounding"]["macro"]["ungrounded_rate"] == (
-        pytest.approx((0.0 + 2 / 9 + 0.125) / 3)
+        pytest.approx((0.0 + 2 / 9 + 0.125 + 0.0) / 4)
     )
     # 同一结果两次序列化字节一致（确定性报告）
     assert json.dumps(report, ensure_ascii=False, sort_keys=True) == (
