@@ -1,0 +1,11 @@
+{
+  "doc_id": "golden04mdaddendum01",
+  "doc_type": "tender_file",
+  "parser": "local",
+  "source_name": "04_02_addendum_01_synthetic.md",
+  "scenario": "W-2 多文档合成样本-补遗第1号：覆盖主文件同名条款 2 例、新增条款 1 例、未修改条款声明（确定性脱敏）",
+  "bundle_id": "golden04multidocbundle01",
+  "bundle_role": "addendum",
+  "version_index": 1,
+  "synthetic": true
+}

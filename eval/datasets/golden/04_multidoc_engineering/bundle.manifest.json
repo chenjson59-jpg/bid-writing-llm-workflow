@@ -1,0 +1,88 @@
+{
+  "kind": "multidoc_bundle_manifest",
+  "schema_version": "golden/v1",
+  "status": "frozen",
+  "consumed_by_inrepo_code": true,
+  "bundle_id": "golden04multidocbundle01",
+  "synthetic": true,
+  "scenario": "合成多文档项目抽取与关系聚合离线门禁：主文件+补遗+清单+图纸",
+  "documents": [
+    {
+      "dir": "documents/01_main_tender",
+      "bundle_role": "main_tender",
+      "role_label": "招标主文件",
+      "version_index": 0,
+      "doc_id": "golden04mdmain01",
+      "files": [
+        "meta.json",
+        "tender.md",
+        "llm_fixtures.json",
+        "expected_extraction.json"
+      ],
+      "sha256": {
+        "meta.json": "e74f849c9066656cb2f6802c33d59c91ccbf522cea9b0aed914908f3d82380cb",
+        "tender.md": "3b6a75bca8e087d99fe1e618a1760b45182e3ab2f1e8e235140b0bebe08d321b",
+        "llm_fixtures.json": "1f9a74fb833b82b277f74dd3f7fb1f36c296db8012bcd6ecb5da772d1ebe675b",
+        "expected_extraction.json": "d88eba2254e4f09d81b6e29f226a607b3110a71e290383ba5eb5b8f7cdf1b690"
+      }
+    },
+    {
+      "dir": "documents/02_addendum_01",
+      "bundle_role": "addendum",
+      "role_label": "补遗（第1号）",
+      "version_index": 1,
+      "doc_id": "golden04mdaddendum01",
+      "files": [
+        "meta.json",
+        "tender.md",
+        "llm_fixtures.json",
+        "expected_extraction.json"
+      ],
+      "sha256": {
+        "meta.json": "9b44cffe9579661ba6f236cc58170ec637e2ab0014afb56ff40e6bdaed425cb5",
+        "tender.md": "7439f45b0955853cbf6cf0395ec8bad70f3ba1d4a51e187c883905a78873a2a2",
+        "llm_fixtures.json": "efa35caa545eb3ebf32966dd461cfc29bc1afdc1c336013bbaa37c0cce1d5e0a",
+        "expected_extraction.json": "47728dff2298f72d3671c9c1158e7699a7b151ee87c79aa4954c79c01fc5c975"
+      }
+    },
+    {
+      "dir": "documents/03_boq",
+      "bundle_role": "boq",
+      "role_label": "工程量清单",
+      "version_index": 0,
+      "doc_id": "golden04mdboq01",
+      "files": [
+        "meta.json",
+        "tender.md",
+        "llm_fixtures.json",
+        "expected_extraction.json"
+      ],
+      "sha256": {
+        "meta.json": "8c9fe00cb4147812165e2b4b8588bfab13d66f7928e6117a47b2270bd36d28df",
+        "tender.md": "27ca8f2258b04e2029d05bd7689f3e883dba71ae46c71c8a7f12cc704a9397f8",
+        "llm_fixtures.json": "950b049c31fa000b771fe5c33ce4c3e64a5ebfe44bd0419d257ad7a4bbf3cd70",
+        "expected_extraction.json": "509decb2521032c7abd72d6c86b27311e4edc9108e246a477aefe3c80fc9b17e"
+      }
+    },
+    {
+      "dir": "documents/04_drawings",
+      "bundle_role": "drawings",
+      "role_label": "图纸目录与设计说明",
+      "version_index": 0,
+      "doc_id": "golden04mddrawings01",
+      "files": [
+        "meta.json",
+        "tender.md",
+        "llm_fixtures.json",
+        "expected_extraction.json"
+      ],
+      "sha256": {
+        "meta.json": "a16d39151ccd8095d78b67366350eab5a7ceb1249511f02d6ec4aa9c77898a0c",
+        "tender.md": "ef9c1598ea008b927e14aae7d08eaec4dfdb8f89e9d9ef7fe56deeb76decb3cb",
+        "llm_fixtures.json": "50c6fe68837d3f203e4bedfc756010a470bd69f41a4b1250697c03efabb6f495",
+        "expected_extraction.json": "a0bf4ecc2b72fcaf415d02d4055d7e8b75c88cc101f3f30d1e4b1e4e6aac6b0e"
+      }
+    }
+  ],
+  "relations_gold": "gold/expected_multidoc_relations.json"
+}

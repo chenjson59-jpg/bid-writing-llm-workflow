@@ -51,14 +51,223 @@ def load_sample(root: Path) -> GoldenSample:
     )
 
 
-def load_all(datasets_dir: Path | None = None) -> list[GoldenSample]:
-    """发现数据集目录下的全部样本，按目录名排序，新增样本无需改代码。"""
+BUNDLE_DOCUMENT_FILES = (
+    "meta.json",
+    "tender.md",
+    "llm_fixtures.json",
+    "expected_extraction.json",
+)
+_BUNDLE_ROLES = frozenset(
+    {"main_tender", "addendum", "boq", "drawings", "other"}
+)
+_REQUIRED_RELATION_LISTS = (
+    "clause_overrides",
+    "unchanged_controls",
+    "additive_clauses",
+    "independent_facts",
+    "effective_view",
+    "superseded_view",
+)
+
+
+@dataclass(frozen=True)
+class GoldenBundle:
+    """一个多文档 Golden bundle；documents 按 manifest 顺序排列。"""
+
+    name: str
+    root: Path
+    manifest: dict[str, Any]
+    documents: tuple[GoldenSample, ...]
+    relations: dict[str, Any]
+
+
+def _read_json_object(path: Path, description: str) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{description} {path.name} 加载失败：{exc}") from exc
+    if not isinstance(raw, dict):
+        raise TypeError(f"{description} {path.name} 顶层必须是 JSON 对象")
+    return raw
+
+
+def _safe_bundle_path(root: Path, raw: Any, field: str) -> Path:
+    """把 manifest 相对路径限制在 bundle 根内，拒绝绝对路径与 .. 穿越。"""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"bundle manifest 的 {field} 必须是非空相对路径")
+    relative = Path(raw)
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
+        raise ValueError(f"bundle manifest 的 {field} 路径越界：{raw!r}")
+    root_resolved = root.resolve()
+    candidate = (root / relative).resolve()
+    try:
+        candidate.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(f"bundle manifest 的 {field} 路径越界：{raw!r}") from exc
+    return candidate
+
+
+def _validate_sha256(
+    doc_dir: Path,
+    entry: dict[str, Any],
+    files: list[str],
+) -> None:
+    hashes = entry.get("sha256")
+    if not isinstance(hashes, dict):
+        raise TypeError(f"bundle 文档 {doc_dir.name} 的 sha256 必须是对象")
+    for name in ("tender.md", "expected_extraction.json"):
+        if name not in hashes:
+            raise ValueError(f"bundle 文档 {doc_dir.name} 的 sha256 缺少 {name}")
+    for name, expected in hashes.items():
+        if name not in files:
+            raise ValueError(f"bundle 文档 {doc_dir.name} 的哈希包含未声明文件 {name}")
+        if not isinstance(expected, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", expected
+        ):
+            raise ValueError(f"bundle 文档 {doc_dir.name} 的 {name} SHA-256 非法")
+        actual = hashlib.sha256((doc_dir / name).read_bytes()).hexdigest()
+        if actual != expected:
+            raise ValueError(
+                f"bundle 文档 {doc_dir.name} 的 {name} 哈希不匹配："
+                f"actual={actual} expected={expected}"
+            )
+
+
+def load_bundle(root: Path) -> GoldenBundle:
+    """加载并校验多文档 bundle；proposal 标记与路径逃逸均不得进入评测。"""
+    root = Path(root)
+    label = f"Golden bundle {root.name}"
+    manifest_path = root / "bundle.manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError(f"{label} 缺少 bundle.manifest.json")
+    if not (root / "provenance.md").is_file():
+        raise ValueError(f"{label} 缺少 provenance.md")
+
+    manifest = _read_json_object(manifest_path, label)
+    if manifest.get("kind") != "multidoc_bundle_manifest":
+        raise ValueError(f"{label} 的 kind 必须为 multidoc_bundle_manifest")
+    if manifest.get("schema_version") != "golden/v1":
+        raise ValueError(f"{label} 仅支持 schema_version=golden/v1")
+    if manifest.get("status") != "frozen" or manifest.get(
+        "consumed_by_inrepo_code"
+    ) is not True:
+        raise ValueError(f"{label} 必须是 frozen 且 consumed_by_inrepo_code=true")
+    if manifest.get("synthetic") is not True:
+        raise ValueError(f"{label} 必须显式声明 synthetic=true")
+    bundle_id = str(manifest.get("bundle_id") or "").strip()
+    if not bundle_id:
+        raise ValueError(f"{label} 缺少 bundle_id")
+
+    entries = manifest.get("documents")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{label} 的 documents 必须是非空数组")
+
+    documents: list[GoldenSample] = []
+    seen_doc_ids: set[str] = set()
+    seen_dirs: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise TypeError(f"{label} 的 documents 元素必须是对象")
+        doc_dir = _safe_bundle_path(root, entry.get("dir"), "documents[].dir")
+        if not doc_dir.is_dir():
+            raise ValueError(f"{label} 的文档目录不存在：{entry.get('dir')!r}")
+        dir_key = str(doc_dir)
+        if dir_key in seen_dirs:
+            raise ValueError(f"{label} 的文档目录重复：{entry.get('dir')!r}")
+        seen_dirs.add(dir_key)
+
+        role = entry.get("bundle_role")
+        if role not in _BUNDLE_ROLES:
+            raise ValueError(f"{label} 的文档 {doc_dir.name} 角色非法：{role!r}")
+        version = entry.get("version_index")
+        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+            raise ValueError(
+                f"{label} 的文档 {doc_dir.name} version_index 必须为非负整数"
+            )
+        doc_id = str(entry.get("doc_id") or "").strip()
+        if not doc_id or doc_id in seen_doc_ids:
+            raise ValueError(f"{label} 的 doc_id 为空或重复：{doc_id!r}")
+        seen_doc_ids.add(doc_id)
+
+        files = entry.get("files")
+        if not isinstance(files, list) or any(not isinstance(f, str) for f in files):
+            raise ValueError(f"{label} 的文档 {doc_dir.name} files 必须是字符串数组")
+        if len(files) != len(set(files)) or set(files) != set(BUNDLE_DOCUMENT_FILES):
+            raise ValueError(
+                f"{label} 的文档 {doc_dir.name} files 必须恰好为 "
+                f"{list(BUNDLE_DOCUMENT_FILES)}"
+            )
+        expected_path = doc_dir / "expected_extraction.json"
+        if not expected_path.is_file():
+            raise ValueError(
+                f"{label} 的文档 {doc_dir.name} 缺少 expected_extraction.json"
+            )
+
+        sample = load_sample(doc_dir)
+        if sample.meta.get("doc_id") != doc_id:
+            raise ValueError(
+                f"{label} 文档 {doc_dir.name} 的 manifest/meta doc_id 不一致"
+            )
+        if sample.meta.get("bundle_id") != bundle_id:
+            raise ValueError(f"{label} 文档 {doc_dir.name} 的 bundle_id 不一致")
+        if sample.meta.get("bundle_role") != role:
+            raise ValueError(f"{label} 文档 {doc_dir.name} 的 bundle_role 不一致")
+        if sample.meta.get("version_index") != version:
+            raise ValueError(f"{label} 文档 {doc_dir.name} 的 version_index 不一致")
+        if sample.meta.get("synthetic") is not True:
+            raise ValueError(f"{label} 文档 {doc_dir.name} 缺少 synthetic=true")
+        _validate_sha256(doc_dir, entry, files)
+        documents.append(sample)
+
+    relations_path = _safe_bundle_path(
+        root, manifest.get("relations_gold"), "relations_gold"
+    )
+    if not relations_path.is_file():
+        raise ValueError(f"{label} 缺少关系 gold：{manifest.get('relations_gold')!r}")
+    relations = _read_json_object(relations_path, label)
+    if relations.get("kind") != "multidoc_relations_gold":
+        raise ValueError(f"{label} 关系 gold 的 kind 非法")
+    if relations.get("schema_version") != "golden/v1":
+        raise ValueError(f"{label} 关系 gold 仅支持 schema_version=golden/v1")
+    if relations.get("status") != "frozen" or relations.get(
+        "consumed_by_inrepo_code"
+    ) is not True:
+        raise ValueError(f"{label} 关系 gold 必须为 frozen 且允许入库代码消费")
+    if relations.get("bundle_id") != bundle_id:
+        raise ValueError(f"{label} 关系 gold 与 manifest 的 bundle_id 不一致")
+    for key in _REQUIRED_RELATION_LISTS:
+        if not isinstance(relations.get(key), list):
+            raise TypeError(f"{label} 关系 gold 的 {key} 必须是数组")
+    expectations = relations.get("project_fact_expectations")
+    if not isinstance(expectations, dict):
+        raise TypeError(f"{label} 关系 gold 的 project_fact_expectations 必须是对象")
+
+    return GoldenBundle(
+        name=root.name,
+        root=root,
+        manifest=manifest,
+        documents=tuple(documents),
+        relations=relations,
+    )
+
+
+def load_all(datasets_dir: Path | None = None) -> list[GoldenSample | GoldenBundle]:
+    """发现数据集目录下的单文档样本与 bundle，按目录名排序。"""
     datasets_dir = datasets_dir or Path(__file__).resolve().parents[1] / "datasets" / "golden"
-    samples = [
-        load_sample(child)
-        for child in sorted(datasets_dir.iterdir())
-        if child.is_dir() and (child / "meta.json").is_file()
-    ]
+    samples: list[GoldenSample | GoldenBundle] = []
+    for child in sorted(datasets_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        has_meta = (child / "meta.json").is_file()
+        has_manifest = (child / "bundle.manifest.json").is_file()
+        if has_meta and has_manifest:
+            raise ValueError(
+                f"Golden 目录 {child.name} 不能同时包含 meta.json 与 bundle.manifest.json"
+            )
+        if has_manifest:
+            samples.append(load_bundle(child))
+        elif has_meta:
+            samples.append(load_sample(child))
     if not samples:
         raise ValueError(f"未在 {datasets_dir} 发现任何 Golden 样本")
     return samples

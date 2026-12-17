@@ -1,0 +1,329 @@
+{
+  "kind": "multidoc_relations_gold",
+  "schema_version": "golden/v1",
+  "status": "frozen",
+  "consumed_by_inrepo_code": true,
+  "bundle_id": "golden04multidocbundle01",
+  "clause_overrides": [
+    {
+      "clause_key": "bid_deadline",
+      "topic": "投标截止时间",
+      "main_doc_id": "golden04mdmain01",
+      "main_clause_ref": "第一章投标邀请第六条、第二章第2.6条",
+      "main_quote": "2026 年 12 月 20 日 09 时 30 分",
+      "addendum_doc_id": "golden04mdaddendum01",
+      "addendum_clause_ref": "第二章修改条款一",
+      "addendum_quote": "2026 年 12 月 27 日 09 时 30 分",
+      "expected_effective_doc_id": "golden04mdaddendum01",
+      "expected_effective_quote": "2026 年 12 月 27 日 09 时 30 分",
+      "expectation": "补遗同名条款覆盖主文件；合并视图以补遗值为唯一生效值，主文件旧值标记 superseded，不得作为生效值"
+    },
+    {
+      "clause_key": "bid_bond",
+      "topic": "投标保证金金额",
+      "main_doc_id": "golden04mdmain01",
+      "main_clause_ref": "第二章第2.3条",
+      "main_quote": "【金额B】万元",
+      "addendum_doc_id": "golden04mdaddendum01",
+      "addendum_clause_ref": "第二章修改条款二",
+      "addendum_quote": "【金额B】万元",
+      "expected_effective_doc_id": "golden04mdaddendum01",
+      "expected_effective_quote": "【金额B】万元",
+      "expectation": "补遗同名条款覆盖主文件；注意两文档假名独立编号，同标签【金额B】原值不同，合并键不得使用假名字符串"
+    }
+  ],
+  "unchanged_controls": [
+    {
+      "clause_key": "bid_validity_days",
+      "topic": "投标有效期",
+      "owner_doc_id": "golden04mdmain01",
+      "clause_ref": "第二章第2.4条",
+      "effective_quote": "自投标截止之日起 90 日历天。",
+      "effective_value": "90 日历天",
+      "reason": "补遗未涉及该条款，主文件条款继续有效；补遗『未修改条款声明』已明示"
+    },
+    {
+      "clause_key": "construction_period",
+      "topic": "计划工期",
+      "owner_doc_id": "golden04mdmain01",
+      "clause_ref": "第二章第2.5条",
+      "effective_quote": "计划工期：180 日历天，计划开工日期以合同约定为准。",
+      "effective_value": "180 日历天",
+      "reason": "补遗未涉及该条款，主文件条款继续有效；补遗『未修改条款声明』已明示"
+    },
+    {
+      "clause_key": "prepayment_ratio",
+      "topic": "工程预付款比例",
+      "owner_doc_id": "golden04mdmain01",
+      "clause_ref": "第四章第4.1条",
+      "effective_quote": "工程预付款的总金额为签约合同价的 30%，承包人进场并提交等额保函后一次性支付。",
+      "effective_value": "30%",
+      "reason": "补遗未涉及该条款，主文件条款继续有效；补遗『未修改条款声明』已明示"
+    },
+    {
+      "clause_key": "retention_ratio",
+      "topic": "质量保证金比例",
+      "owner_doc_id": "golden04mdmain01",
+      "clause_ref": "第四章第4.2条",
+      "effective_quote": "每个付款周期扣留的质量保证金为工程进度付款的 3%，扣留总额不超过工程价款结算总额的 3%。",
+      "effective_value": "3%",
+      "reason": "补遗未涉及该条款，主文件条款继续有效；补遗『未修改条款声明』已明示"
+    }
+  ],
+  "additive_clauses": [
+    {
+      "topic": "电子招投标系统演练安排",
+      "doc_id": "golden04mdaddendum01",
+      "clause_ref": "第二章新增第2.9条",
+      "quote": "招标人定于 2026 年 12 月 22 日 09 时 30 分组织电子招投标系统在线演练，投标人自愿参加，演练不影响投标文件编制与递交。",
+      "expectation": "主文件无同名条款，作为新增条款并入项目视图，不产生覆盖事件",
+      "clause_key": "ebidding_drill"
+    }
+  ],
+  "independent_facts": [
+    {
+      "fact_key": "boq:row-01:line",
+      "source_role": "boq",
+      "doc_id": "golden04mdboq01",
+      "quote": "项目编码 【编号B】，项目名称 场地平整，计量单位 m3，工程数量 4200。",
+      "retrieval_expectation": "仅工程量清单文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "boq:row-02:line",
+      "source_role": "boq",
+      "doc_id": "golden04mdboq01",
+      "quote": "项目编码 【编号C】，项目名称 球墨铸铁管安装 DN300，计量单位 m，工程数量 1260。",
+      "retrieval_expectation": "仅工程量清单文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "boq:row-03:line",
+      "source_role": "boq",
+      "doc_id": "golden04mdboq01",
+      "quote": "项目编码 【编号D】，项目名称 球墨铸铁管安装 DN200，计量单位 m，工程数量 830。",
+      "retrieval_expectation": "仅工程量清单文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "boq:row-04:line",
+      "source_role": "boq",
+      "doc_id": "golden04mdboq01",
+      "quote": "项目编码 【编号E】，项目名称 一体化加压泵站安装，计量单位 座，工程数量 1。",
+      "retrieval_expectation": "仅工程量清单文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "boq:row-05:line",
+      "source_role": "boq",
+      "doc_id": "golden04mdboq01",
+      "quote": "项目编码 【编号F】，项目名称 阀门井砌筑，计量单位 座，工程数量 26。",
+      "retrieval_expectation": "仅工程量清单文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "boq:row-06:line",
+      "source_role": "boq",
+      "doc_id": "golden04mdboq01",
+      "quote": "项目编码 【编号G】，项目名称 室外消火栓安装，计量单位 套，工程数量 18。",
+      "retrieval_expectation": "仅工程量清单文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "drawing:water-scale",
+      "source_role": "drawings",
+      "doc_id": "golden04mddrawings01",
+      "quote": "本工程设计供水规模为 3500 m3/d，自用水量按设计规模的 8% 计取。",
+      "retrieval_expectation": "仅图纸文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "drawing:pressure",
+      "source_role": "drawings",
+      "doc_id": "golden04mddrawings01",
+      "quote": "管网最不利点自由水压按 0.28 MPa 控制，水厂出厂水压按 0.45 MPa 控制。",
+      "retrieval_expectation": "仅图纸文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "drawing:cover-depth",
+      "source_role": "drawings",
+      "doc_id": "golden04mddrawings01",
+      "quote": "输水管道管顶覆土厚度按 1.2 m 设计，穿越道路段加设钢套管保护。",
+      "retrieval_expectation": "仅图纸文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "drawing:pump",
+      "source_role": "drawings",
+      "doc_id": "golden04mddrawings01",
+      "quote": "加压泵站设计流量为 420 m3/h，设计扬程为 36 m，配水泵采用两用一备配置。",
+      "retrieval_expectation": "仅图纸文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "drawing:datum",
+      "source_role": "drawings",
+      "doc_id": "golden04mddrawings01",
+      "quote": "平面坐标采用 2000 国家大地坐标系，高程采用 1985 国家高程基准。",
+      "retrieval_expectation": "仅图纸文档可命中；项目级检索归到其他 doc_id 即判失败"
+    },
+    {
+      "fact_key": "drawing:catalog-05",
+      "source_role": "drawings",
+      "doc_id": "golden04mddrawings01",
+      "quote": "图号 水施-05，图名 加压泵站工艺图。",
+      "retrieval_expectation": "仅图纸文档可命中；项目级检索归到其他 doc_id 即判失败"
+    }
+  ],
+  "effective_view": [
+    {
+      "field": "bid_deadline",
+      "value": "2026 年 12 月 27 日 09 时 30 分",
+      "source_doc_id": "golden04mdaddendum01",
+      "basis": "override"
+    },
+    {
+      "field": "bid_bond",
+      "value": "【金额B】万元",
+      "source_doc_id": "golden04mdaddendum01",
+      "basis": "override"
+    },
+    {
+      "field": "bid_validity_days",
+      "value": "90 日历天",
+      "source_doc_id": "golden04mdmain01",
+      "basis": "untouched_control"
+    },
+    {
+      "field": "construction_period",
+      "value": "180 日历天",
+      "source_doc_id": "golden04mdmain01",
+      "basis": "untouched_control"
+    },
+    {
+      "field": "prepayment_ratio",
+      "value": "30%",
+      "source_doc_id": "golden04mdmain01",
+      "basis": "untouched_control"
+    },
+    {
+      "field": "retention_ratio",
+      "value": "3%",
+      "source_doc_id": "golden04mdmain01",
+      "basis": "untouched_control"
+    },
+    {
+      "field": "ebidding_drill",
+      "value": "招标人定于 2026 年 12 月 22 日 09 时 30 分组织电子招投标系统在线演练，投标人自愿参加，演练不影响投标文件编制与递交。",
+      "source_doc_id": "golden04mdaddendum01",
+      "basis": "additive"
+    },
+    {
+      "field": "boq:row-01:line",
+      "value": "项目编码 【编号B】，项目名称 场地平整，计量单位 m3，工程数量 4200。",
+      "source_doc_id": "golden04mdboq01",
+      "basis": "independent"
+    },
+    {
+      "field": "boq:row-02:line",
+      "value": "项目编码 【编号C】，项目名称 球墨铸铁管安装 DN300，计量单位 m，工程数量 1260。",
+      "source_doc_id": "golden04mdboq01",
+      "basis": "independent"
+    },
+    {
+      "field": "boq:row-03:line",
+      "value": "项目编码 【编号D】，项目名称 球墨铸铁管安装 DN200，计量单位 m，工程数量 830。",
+      "source_doc_id": "golden04mdboq01",
+      "basis": "independent"
+    },
+    {
+      "field": "boq:row-04:line",
+      "value": "项目编码 【编号E】，项目名称 一体化加压泵站安装，计量单位 座，工程数量 1。",
+      "source_doc_id": "golden04mdboq01",
+      "basis": "independent"
+    },
+    {
+      "field": "boq:row-05:line",
+      "value": "项目编码 【编号F】，项目名称 阀门井砌筑，计量单位 座，工程数量 26。",
+      "source_doc_id": "golden04mdboq01",
+      "basis": "independent"
+    },
+    {
+      "field": "boq:row-06:line",
+      "value": "项目编码 【编号G】，项目名称 室外消火栓安装，计量单位 套，工程数量 18。",
+      "source_doc_id": "golden04mdboq01",
+      "basis": "independent"
+    },
+    {
+      "field": "drawing:water-scale",
+      "value": "本工程设计供水规模为 3500 m3/d，自用水量按设计规模的 8% 计取。",
+      "source_doc_id": "golden04mddrawings01",
+      "basis": "independent"
+    },
+    {
+      "field": "drawing:pressure",
+      "value": "管网最不利点自由水压按 0.28 MPa 控制，水厂出厂水压按 0.45 MPa 控制。",
+      "source_doc_id": "golden04mddrawings01",
+      "basis": "independent"
+    },
+    {
+      "field": "drawing:cover-depth",
+      "value": "输水管道管顶覆土厚度按 1.2 m 设计，穿越道路段加设钢套管保护。",
+      "source_doc_id": "golden04mddrawings01",
+      "basis": "independent"
+    },
+    {
+      "field": "drawing:pump",
+      "value": "加压泵站设计流量为 420 m3/h，设计扬程为 36 m，配水泵采用两用一备配置。",
+      "source_doc_id": "golden04mddrawings01",
+      "basis": "independent"
+    },
+    {
+      "field": "drawing:datum",
+      "value": "平面坐标采用 2000 国家大地坐标系，高程采用 1985 国家高程基准。",
+      "source_doc_id": "golden04mddrawings01",
+      "basis": "independent"
+    },
+    {
+      "field": "drawing:catalog-05",
+      "value": "图号 水施-05，图名 加压泵站工艺图。",
+      "source_doc_id": "golden04mddrawings01",
+      "basis": "independent"
+    }
+  ],
+  "superseded_view": [
+    {
+      "field": "bid_deadline",
+      "value": "2026 年 12 月 20 日 09 时 30 分",
+      "source_doc_id": "golden04mdmain01",
+      "superseded_by_doc_id": "golden04mdaddendum01"
+    },
+    {
+      "field": "bid_bond",
+      "value": "【金额B】万元",
+      "source_doc_id": "golden04mdmain01",
+      "superseded_by_doc_id": "golden04mdaddendum01"
+    }
+  ],
+  "project_fact_expectations": {
+    "project_name_source_doc_ids": [
+      "golden04mdaddendum01",
+      "golden04mdboq01",
+      "golden04mddrawings01",
+      "golden04mdmain01"
+    ],
+    "tender_no_source_doc_ids": [
+      "golden04mdaddendum01",
+      "golden04mdboq01",
+      "golden04mddrawings01",
+      "golden04mdmain01"
+    ],
+    "conflict_count": 1,
+    "conflict_fact_types": [
+      "project_name"
+    ],
+    "resolution_entry_count": 1,
+    "resolution_entries": [
+      {
+        "fact_type": "project_name",
+        "decision": "resolved",
+        "reason": "confidence_tier",
+        "selected_value": "临江县城乡供水一体化二期工程（施工）",
+        "selected_unit": "",
+        "selected_confidence": 1.0,
+        "candidate_count": 6
+      }
+    ]
+  }
+}

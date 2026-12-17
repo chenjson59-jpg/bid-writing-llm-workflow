@@ -1,0 +1,25 @@
+{
+  "doc_id": "golden04mdaddendum01",
+  "doc_type": "tender_file",
+  "project_name": "临江县城乡供水一体化二期工程（施工）",
+  "tender_no": "【编号A】",
+  "budget_amount": "",
+  "bid_deadline": "",
+  "bid_open_place": "",
+  "evaluation_factors": [],
+  "preliminary_review": [],
+  "score_table": [],
+  "qualifications": [],
+  "bid_format_items": [],
+  "contract_highlights": [],
+  "technical_requirements": [],
+  "service_requirements": [],
+  "extraction_meta": {
+    "prompt_version": "v13",
+    "parser": "local",
+    "calls": 2,
+    "json_mode_used": true,
+    "ungrounded_fields": [],
+    "warnings": []
+  }
+}

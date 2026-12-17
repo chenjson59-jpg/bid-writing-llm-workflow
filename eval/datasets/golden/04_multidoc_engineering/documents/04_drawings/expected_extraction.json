@@ -1,0 +1,40 @@
+{
+  "doc_id": "golden04mddrawings01",
+  "doc_type": "tender_file",
+  "project_name": "临江县城乡供水一体化二期工程（施工）",
+  "tender_no": "【编号A】",
+  "budget_amount": "",
+  "bid_deadline": "",
+  "bid_open_place": "",
+  "evaluation_factors": [],
+  "preliminary_review": [],
+  "score_table": [],
+  "qualifications": [],
+  "bid_format_items": [],
+  "contract_highlights": [],
+  "technical_requirements": [
+    "图号 水施-01，图名 设计总说明。",
+    "图号 水施-02，图名 水厂平面布置图。",
+    "图号 水施-03，图名 工艺流程图。",
+    "图号 水施-04，图名 管网平面布置图。",
+    "图号 水施-05，图名 加压泵站工艺图。",
+    "图号 水施-06，图名 管道节点大样图。",
+    "图号 水施-07，图名 管道纵断面图。",
+    "图号 水施-08，图名 电气与自控原理图。",
+    "本工程设计供水规模为 3500 m3/d，自用水量按设计规模的 8% 计取。",
+    "管网最不利点自由水压按 0.28 MPa 控制，水厂出厂水压按 0.45 MPa 控制。",
+    "输水管道管顶覆土厚度按 1.2 m 设计，穿越道路段加设钢套管保护。",
+    "加压泵站设计流量为 420 m3/h，设计扬程为 36 m，配水泵采用两用一备配置。",
+    "平面坐标采用 2000 国家大地坐标系，高程采用 1985 国家高程基准。",
+    "图中尺寸除管径以毫米计外，其余均以米计；施工前应核对现场地形与地下管线，发现矛盾及时提交设计单位澄清。"
+  ],
+  "service_requirements": [],
+  "extraction_meta": {
+    "prompt_version": "v13",
+    "parser": "local",
+    "calls": 2,
+    "json_mode_used": true,
+    "ungrounded_fields": [],
+    "warnings": []
+  }
+}

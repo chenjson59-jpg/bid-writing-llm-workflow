@@ -1,11 +1,13 @@
 """T-060 runner --datasets-dir 参数测试（monkeypatch 接缝，零网络）。"""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from eval.harness import runner as extraction_runner
 from eval.harness import writing_runner
-from eval.harness.loader import load_all
+from eval.harness.loader import GoldenBundle, load_all
 
 
 def _extraction_fake_report() -> dict:
@@ -90,3 +92,25 @@ def test_writing_runner_real_threads_datasets_dir(monkeypatch, tmp_path):
 def test_empty_datasets_dir_keeps_error_semantics(tmp_path):
     with pytest.raises(ValueError, match="未在"):
         load_all(tmp_path)
+
+
+GOLDEN_ROOT = Path(__file__).resolve().parents[1] / "eval" / "datasets" / "golden"
+
+
+def test_default_golden_discovers_three_single_docs_and_one_bundle():
+    samples = load_all(GOLDEN_ROOT)
+
+    assert [sample.name for sample in samples] == [
+        "01_engineering",
+        "02_goods",
+        "03_service",
+        "04_multidoc_engineering",
+    ]
+    bundle = samples[-1]
+    assert isinstance(bundle, GoldenBundle)
+    assert [doc.meta["doc_id"] for doc in bundle.documents] == [
+        "golden04mdmain01",
+        "golden04mdaddendum01",
+        "golden04mdboq01",
+        "golden04mddrawings01",
+    ]

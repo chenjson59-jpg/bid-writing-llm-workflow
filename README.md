@@ -165,17 +165,21 @@ chroma_db/                   # 本地向量库
 
 ## 离线评测（Golden Data）
 
-`eval/` 维护手工构造的合成中文招标样本（工程/货物/服务三类场景），每份包含招标
-Markdown、脚本化假模型夹具与人工核定的期望抽取产物，全程离线、零网络依赖：
+`eval/` 维护手工构造的合成中文招标样本（工程/货物/服务及一个多文档 bundle），单文档
+样本包含招标 Markdown、脚本化假模型夹具与人工核定的期望抽取产物；`04_multidoc_engineering`
+在一个顶层样本内包含主文件、补遗、清单、图纸四份文档及关系 gold，全程离线、零网络依赖：
 
 ```powershell
-uv run python -m eval.harness.runner             # 抽取链：精确匹配 + 字段级 P/R/F1 与未溯源字段率，失配退出码 1
-uv run python -m eval.harness.writing_runner     # 编写链：三份样本 A/B 两臂冻结基线，失配退出码 1（T-022）
+uv run python -m eval.harness.runner             # 抽取链：4 个顶层样本（04 含 4 文档）精确匹配 + P/R/F1/溯源，失配退出码 1
+uv run python -m eval.harness.writing_runner     # 编写链：01–03 三份样本 A/B 两臂冻结基线，失配退出码 1（T-022；04 暂无 writing 臂）
 uv run pytest -q                                 # eval harness 自身的单元测试在 tests/ 内
 ```
 
 样本刻意覆盖脏数据归一化（字符串分值、null、非法条目）、代码围栏/空响应重试、
-未溯源字段（`ungrounded_fields`）等边界；新增样本与冻结流程见 `eval/README.md`。
+未溯源字段（`ungrounded_fields`）等边界；04 另覆盖补遗覆盖/未修改对照/新增条款、
+独立事实来源、项目级检索作用域、多来源事实台账与冲突消解。其跨文档条款输入来自关系
+gold 的冻结原文锚点，不代表通用条款自动抽取已经实现；多文档 writing A/B 也尚未纳入。
+新增样本与冻结流程见 `eval/README.md`。
 抽取阶段字段级 Precision/Recall/F1 与未溯源字段率已在该底座上实现（T-021，口径见
 `eval/README.md` 第 7 节）。编写阶段（T-022，第 8 节）以同目录冻结的抽取产物为输入，
 用脚本化假模型与 Fake 检索驱动完整编写链，A/B 两臂分别对应 `max_revisions=0` 单轮直写
